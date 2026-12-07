@@ -20,6 +20,8 @@ import {
   createTripInviteInDb,
   deleteTripInDb,
   fetchWorkspaceData,
+  previewTripInviteFromDb,
+  removeTripMemberFromDb,
   revokeTripInviteInDb,
   updateTripInDb,
   updateTripMemberStatusInDb,
@@ -34,6 +36,7 @@ import {
 import { subscribeToWorkspaceRealtime } from '../services/realtimeService';
 import { importLocalTripsToSupabase } from '../services/migrationService';
 import { calculateMemberBalances } from '../utils/settlements';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 
 interface MockUserRecord {
   id: string;
@@ -48,6 +51,12 @@ class MockSupabaseHarness {
   authListeners: Set<(event: string, session: unknown) => void> = new Set();
   realtimeHandlers: Array<{ table: string; cb: () => void }> = [];
   idCounter = 1;
+  channelCreations = 0;
+  tripSelectCount = 0;
+  lastEmailRedirectTo: string | undefined;
+  failProfileUpsert = false;
+  failTripsSelect = false;
+  emitInitialSessionOnSubscribe = false;
 
   db: Record<string, Array<Record<string, unknown>>> = {
     profiles: [],
@@ -135,6 +144,11 @@ class MockSupabaseHarness {
     );
   }
 
+  emitTokenRefreshed() {
+    const session = this.buildSession();
+    this.authListeners.forEach((cb) => cb('TOKEN_REFRESHED', session));
+  }
+
   emitRealtimeChange(table: string) {
     for (const h of this.realtimeHandlers) {
       if (h.table === table) {
@@ -187,6 +201,12 @@ class MockSupabaseHarness {
         }
 
         if (op === 'select') {
+          if (table === 'trips') {
+            self.tripSelectCount += 1;
+            if (self.failTripsSelect) {
+              return { data: null, error: { message: 'Simulated network timeout' } };
+            }
+          }
           let rows: Array<Record<string, unknown>> = self.db[table]
             .filter((r) => canSelectRow(r, uid))
             .map((r): Record<string, unknown> => {
@@ -258,6 +278,12 @@ class MockSupabaseHarness {
             }
 
             if (op === 'upsert' && table === 'profiles') {
+              if (self.failProfileUpsert) {
+                return {
+                  data: null,
+                  error: { message: 'RLS violation on profiles upsert' },
+                };
+              }
               const idx = self.db.profiles.findIndex((p) => p.id === item.id);
               if (idx >= 0) {
                 self.db.profiles[idx] = { ...self.db.profiles[idx], ...item };
@@ -272,7 +298,8 @@ class MockSupabaseHarness {
               updated_at: new Date().toISOString(),
               ...item,
             };
-            if (table === 'trip_invites' && row.uses_count === undefined) {
+            if (table === 'trip_invites' && row.use_count === undefined) {
+              row.use_count = 0;
               row.uses_count = 0;
               row.revoked_at = null;
             }
@@ -289,6 +316,12 @@ class MockSupabaseHarness {
         if (op === 'update') {
           const matched = applyFilters(self.db[table]);
           for (const row of matched) {
+            if (
+              table === 'trip_members' &&
+              !self.isAdmin(String(row.trip_id), uid)
+            ) {
+              return { data: null, error: { message: 'RLS violation: only trip admins can remove members' } };
+            }
             if (table === 'trips' && !self.isAdmin(String(row.id), uid)) {
               return { data: null, error: { message: 'RLS violation: only trip admins can update trips' } };
             }
@@ -322,6 +355,12 @@ class MockSupabaseHarness {
         if (op === 'delete') {
           const toDelete = applyFilters(self.db[table]);
           for (const row of toDelete) {
+            if (
+              table === 'trip_members' &&
+              !self.isAdmin(String(row.trip_id), uid)
+            ) {
+              return { data: null, error: { message: 'RLS violation: only trip admins can remove members' } };
+            }
             if (table === 'trips' && !self.isAdmin(String(row.id), uid)) {
               return { data: null, error: { message: 'RLS violation: only trip admins can delete trips' } };
             }
@@ -418,6 +457,11 @@ class MockSupabaseHarness {
         }),
         onAuthStateChange: (cb: (event: string, session: unknown) => void) => {
           self.authListeners.add(cb);
+          if (self.emitInitialSessionOnSubscribe) {
+            Promise.resolve().then(() => {
+              cb('INITIAL_SESSION', self.buildSession());
+            });
+          }
           return {
             data: {
               subscription: {
@@ -433,8 +477,9 @@ class MockSupabaseHarness {
         }: {
           email: string;
           password: string;
-          options?: { data?: { name?: string } };
+          options?: { emailRedirectTo?: string; data?: { name?: string } };
         }) => {
+          self.lastEmailRedirectTo = options?.emailRedirectTo;
           const cleanEmail = email.trim().toLowerCase();
           if (cleanEmail.includes('confirm-required')) {
             const id = self.nextId('user');
@@ -483,6 +528,49 @@ class MockSupabaseHarness {
           self.setSession(null);
           return { error: null };
         },
+        getUser: async () => {
+          const session = self.buildSession();
+          if (!session?.user) {
+            return {
+              data: { user: null },
+              error: { message: 'Auth session missing!' },
+            };
+          }
+          return { data: { user: session.user }, error: null };
+        },
+        exchangeCodeForSession: async (code: string) => {
+          if (code === 'valid-confirm-code') {
+            self.setSession('user-b');
+            const session = self.buildSession();
+            return {
+              data: { user: session?.user ?? null, session },
+              error: null,
+            };
+          }
+          return {
+            data: { user: null, session: null },
+            error: { message: 'Invalid or expired confirmation code' },
+          };
+        },
+        verifyOtp: async ({
+          token_hash,
+        }: {
+          token_hash: string;
+          type: string;
+        }) => {
+          if (token_hash === 'valid-otp-hash') {
+            self.setSession('user-b');
+            const session = self.buildSession();
+            return {
+              data: { user: session?.user ?? null, session },
+              error: null,
+            };
+          }
+          return {
+            data: { user: null, session: null },
+            error: { message: 'Email link is invalid or has expired' },
+          };
+        },
       },
       rpc: async (fn: string, params: Record<string, unknown>) => {
         const uid = self.currentSessionUserId;
@@ -519,29 +607,104 @@ class MockSupabaseHarness {
           });
           return { data: tripId, error: null };
         }
-        if (fn === 'accept_trip_invite') {
-          const code = String(params.p_code ?? '').trim();
-          const invite = self.db.trip_invites.find((i) => i.code === code);
+        if (fn === 'preview_trip_invite') {
+          const code = String(params.p_code ?? '').trim().toUpperCase();
+          if (!code) {
+            return {
+              data: {
+                valid: false,
+                status: 'invalid',
+                already_member: false,
+                error_reason: 'Enter an invite code to validate your invitation.',
+              },
+              error: null,
+            };
+          }
+          const invite = self.db.trip_invites.find(
+            (i) => String(i.code ?? '').toUpperCase() === code
+          );
           if (!invite) {
-            return { data: null, error: { message: 'Invalid or expired invite code' } };
+            return {
+              data: {
+                valid: false,
+                status: 'invalid',
+                already_member: false,
+                error_reason: 'Invalid invite code. Verify the code with your trip organizer.',
+              },
+              error: null,
+            };
+          }
+          const trip = self.db.trips.find((t) => t.id === invite.trip_id);
+          const inviter = self.db.profiles.find((p) => p.id === invite.created_by);
+          const existing = self.db.trip_members.find(
+            (tm) => tm.trip_id === invite.trip_id && tm.user_id === uid
+          );
+          const alreadyMember = Boolean(existing && existing.status === 'active');
+          const useCount = Number(invite.use_count ?? invite.uses_count ?? 0);
+          let status = 'active';
+          let valid = true;
+          let errorReason: string | null = null;
+          if (invite.revoked_at) {
+            status = 'revoked';
+            valid = false;
+            errorReason = 'This invite link has been revoked by a trip organizer.';
+          } else if (new Date(String(invite.expires_at)).getTime() <= Date.now()) {
+            status = 'expired';
+            valid = false;
+            errorReason = 'This invite link has expired.';
+          } else if (invite.max_uses !== null && useCount >= Number(invite.max_uses)) {
+            status = 'exhausted';
+            valid = false;
+            errorReason = 'This invite link has reached its usage limit.';
+          }
+          return {
+            data: {
+              valid,
+              status,
+              trip_id: trip?.id ?? null,
+              trip_title: trip?.title ?? null,
+              trip_region: trip?.region ?? null,
+              trip_start_date: trip?.start_date ?? null,
+              trip_end_date: trip?.end_date ?? null,
+              trip_base_currency: trip?.base_currency ?? null,
+              inviter_name: inviter?.name ?? 'Trip organizer',
+              role: invite.role,
+              expires_at: invite.expires_at,
+              max_uses: invite.max_uses,
+              use_count: useCount,
+              already_member: alreadyMember,
+              error_reason: errorReason,
+            },
+            error: null,
+          };
+        }
+        if (fn === 'accept_trip_invite') {
+          const code = String(params.p_code ?? '').trim().toUpperCase();
+          const invite = self.db.trip_invites.find(
+            (i) => String(i.code ?? '').toUpperCase() === code
+          );
+          if (!invite) {
+            return { data: null, error: { message: 'Invalid invite code' } };
           }
           if (invite.revoked_at) {
-            return { data: null, error: { message: 'Invite has been revoked' } };
+            return { data: null, error: { message: 'This invite link has been revoked' } };
           }
-          if (new Date(String(invite.expires_at)).getTime() < Date.now()) {
-            return { data: null, error: { message: 'Invite has expired' } };
+          if (new Date(String(invite.expires_at)).getTime() <= Date.now()) {
+            return { data: null, error: { message: 'This invite link has expired' } };
           }
-          if (
-            invite.max_uses !== null &&
-            Number(invite.uses_count) >= Number(invite.max_uses)
-          ) {
-            return { data: null, error: { message: 'Invite usage limit reached' } };
+          const currentUses = Number(invite.use_count ?? invite.uses_count ?? 0);
+          if (invite.max_uses !== null && currentUses >= Number(invite.max_uses)) {
+            return { data: null, error: { message: 'This invite link has reached its usage limit' } };
           }
           const existing = self.db.trip_members.find(
             (tm) => tm.trip_id === invite.trip_id && tm.user_id === uid
           );
+          if (existing && existing.status === 'active') {
+            return { data: invite.trip_id, error: null };
+          }
           if (existing) {
             existing.status = 'active';
+            existing.joined_at = new Date().toISOString();
             existing.left_at = null;
           } else {
             self.db.trip_members.push({
@@ -554,13 +717,15 @@ class MockSupabaseHarness {
               left_at: null,
             });
           }
-          invite.uses_count = Number(invite.uses_count) + 1;
+          invite.use_count = currentUses + 1;
+          invite.uses_count = currentUses + 1;
           return { data: invite.trip_id, error: null };
         }
         return { data: null, error: { message: `Unknown RPC: ${fn}` } };
       },
       from: (table: string) => makeQueryBuilder(table),
       channel: () => {
+        self.channelCreations += 1;
         const ch = {
           on: (_type: string, filter: { table: string }, cb: () => void) => {
             self.realtimeHandlers.push({ table: filter.table, cb });
@@ -620,7 +785,7 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
     vi.restoreAllMocks();
   });
 
-  it('redirects unauthenticated users to /login and supports registration, login & session restoration', async () => {
+  it('redirects unauthenticated users to /login, hides workspace chrome, and supports login, session restore, and logout', async () => {
     renderCloudAppAt('/trips');
 
     await waitFor(
@@ -631,6 +796,15 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
       },
       { timeout: 3000 }
     );
+
+    // Unauthenticated shell must not expose workspace actions, Traveler badge, or Sign Out
+    expect(screen.queryByRole('button', { name: /Sign Out/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Quick Expense/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Add Expense/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Sync workspace/i })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: /Account and perspective switcher/i })
+    ).toBeNull();
 
     // Invalid password shows error
     fireEvent.change(screen.getByLabelText(/^Email$/i), {
@@ -666,6 +840,189 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
       expect(
         screen.getByRole('heading', { level: 2, name: /My Trips & Collaborative Routes/i })
       ).toBeInTheDocument();
+    });
+
+    // Log out via ProfilePopover and verify post-logout reload remains signed out
+    fireEvent.click(
+      screen.getByRole('button', { name: /Account and perspective switcher/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Sign Out/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+
+    cleanup();
+    renderCloudAppAt('/trips');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /Sign Out/i })).toBeNull();
+  });
+
+  it('preserves redirect query across login/register switches, resets stale errors, and passes emailRedirectTo', async () => {
+    renderCloudAppAt('/join/TS-INVITE1');
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+        ).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
+
+    // Trigger client validation error on login screen
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: 'confirm-required-invite@tripsplit.dev' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: '123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /Password must be at least 6 characters/i
+    );
+
+    // Switch to register: stale error clears AND redirect=/join/TS-INVITE1 stays intact
+    fireEvent.click(screen.getByRole('button', { name: /Create an account/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Create your TripSplit account/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), {
+      target: { value: 'Invited User' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Create Account$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /Check confirm-required-invite@tripsplit\.dev to confirm your email/i
+      );
+    });
+    expect(harness.lastEmailRedirectTo).toContain('/auth/callback?next=%2Fjoin%2FTS-INVITE1');
+  });
+
+  it('verifies email confirmation callbacks strictly by validating returned session & handles missing/error callbacks without assuming auth', async () => {
+    // 1. Opening /auth/callback without any valid session or tokens must NOT authenticate
+    renderCloudAppAt('/auth/callback');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Verification Failed/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /Opening this page alone does not authenticate your account/i
+    );
+    expect(screen.queryByRole('button', { name: /Sign Out/i })).toBeNull();
+
+    // 2. Supabase error query/hash parameters display explicit failure & preserve redirect
+    cleanup();
+    renderCloudAppAt(
+      '/auth/callback?next=%2Fjoin%2FTS-ABC12#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired'
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /Email link is invalid or has expired/i
+      );
+    });
+    expect(screen.queryByRole('button', { name: /Sign Out/i })).toBeNull();
+
+    // 3. Valid PKCE confirmation code exchanges for verified session, hydrates profile, and preserves next path
+    cleanup();
+    renderCloudAppAt('/auth/callback?code=valid-confirm-code&next=%2Fsettings');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Email Confirmed/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /Email confirmed! Your account is verified and signed in\./i
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue to Destination/i })
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Workspace Settings/i })
+      ).toBeInTheDocument();
+    });
+
+    // 4. Valid token_hash OTP confirmation verifies & authenticates user
+    cleanup();
+    harness.setSession(null);
+    renderCloudAppAt('/auth/callback?token_hash=valid-otp-hash&type=signup');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Email Confirmed/i })
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('deduplicates initial hydration & Realtime subscriptions, ignores TOKEN_REFRESHED, and surfaces profile DB errors', async () => {
+    harness.emitInitialSessionOnSubscribe = true;
+    harness.setSession('user-a');
+
+    renderCloudAppAt('/trips');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /My Trips & Collaborative Routes/i })
+      ).toBeInTheDocument();
+    });
+
+    // Only 1 Realtime channel subscription and 1 workspace trips load despite INITIAL_SESSION + getSession
+    expect(harness.channelCreations).toBe(1);
+    expect(harness.tripSelectCount).toBe(1);
+
+    // TOKEN_REFRESHED must not reload workspace or create extra Realtime subscriptions
+    await act(async () => {
+      harness.emitTokenRefreshed();
+    });
+    expect(harness.channelCreations).toBe(1);
+    expect(harness.tripSelectCount).toBe(1);
+
+    // Profile upsert failure must NOT silently return a synthetic profile
+    cleanup();
+    harness.setSession(null);
+    harness.db.profiles = harness.db.profiles.filter((p) => p.id !== 'user-no-prof');
+    harness.seedUser({
+      id: 'user-no-prof',
+      email: 'broken-profile@tripsplit.dev',
+      password: 'password123',
+      name: 'Broken Profile',
+    });
+    harness.db.profiles = harness.db.profiles.filter((p) => p.id !== 'user-no-prof');
+    harness.failProfileUpsert = true;
+
+    renderCloudAppAt('/login');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: 'broken-profile@tripsplit.dev' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /RLS violation on profiles upsert/i
+      );
     });
   });
 
@@ -930,7 +1287,7 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
     });
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Join Trip Workspace/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Accept & Join Trip/i }));
     });
 
     await waitFor(() => {
@@ -1013,5 +1370,380 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
     expect(cloudData.trips.some((t) => t.title === 'Ladakh Local Trip')).toBe(
       true
     );
+  });
+
+  it('propagates trip base currency change across budget, expenses, and settlements in Cloud Mode while keeping original currencies intact', async () => {
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'European Escape',
+      subtitle: 'Base currency switch test',
+      region: 'Paris, France',
+      mapTheme: 'metro',
+      startDate: '2026-09-01',
+      endDate: '2026-09-05',
+      status: 'active',
+      baseCurrency: 'USD',
+      budget: 2000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-09-01', label: 'Sep 1', summary: 'Arrival' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const invite = await createTripInviteInDb(tripId, 'user-a', { role: 'member' });
+    harness.setSession('user-b');
+    await acceptTripInviteInDb(invite.code);
+    harness.setSession('user-a');
+
+    // Original EUR expense ($109 base snapshot) & USD settlement ($20)
+    await createExpenseInDb(
+      {
+        tripId,
+        title: 'Louvre Tickets',
+        amount: 100,
+        currency: 'EUR',
+        baseCurrency: 'USD',
+        exchangeRateToBase: 1.09,
+        amountInBase: 109,
+        date: '2026-09-01',
+        category: 'Activities',
+        paidById: 'user-a',
+        splitType: 'equal',
+        splits: [
+          { memberId: 'user-a', amount: 50 },
+          { memberId: 'user-b', amount: 50 },
+        ],
+      },
+      'user-a'
+    );
+
+    await createSettlementInDb(
+      {
+        tripId,
+        fromMemberId: 'user-b',
+        toMemberId: 'user-a',
+        amount: 20,
+        currency: 'USD',
+        baseCurrency: 'USD',
+        exchangeRateToBase: 1,
+        amountInBase: 20,
+        method: 'Wise',
+        date: '2026-09-02',
+        status: 'confirmed',
+      },
+      'user-b'
+    );
+
+    renderCloudAppAt(`/trips/${tripId}`);
+
+    const editBtn = await screen.findByRole('button', {
+      name: /Edit trip details/i,
+    });
+    fireEvent.click(editBtn);
+
+    const currSelect = await screen.findByLabelText(/Base Currency/i);
+    fireEvent.change(currSelect, { target: { value: 'INR' } });
+
+    // Budget should convert automatically from $2000 USD to INR (not stay 2000)
+    const budgetInput = screen.getByLabelText(/Group Budget/i) as HTMLInputElement;
+    expect(Number(budgetInput.value)).toBeGreaterThan(100000);
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Trip Changes/i }));
+
+    await waitFor(() => {
+      const updatedTrip = harness.db.trips.find((t) => t.id === tripId);
+      expect(updatedTrip?.base_currency).toBe('INR');
+      const exp = harness.db.expenses.find((e) => e.trip_id === tripId);
+      expect(exp?.base_currency).toBe('INR');
+      // Original EUR transaction stays EUR 100.00 (10000 minor units)
+      expect(exp?.currency).toBe('EUR');
+      expect(exp?.amount_minor).toBe(10000);
+      expect(Number(exp?.amount_in_base_minor)).toBeGreaterThan(800000);
+
+      const st = harness.db.settlements.find((s) => s.trip_id === tripId);
+      expect(st?.base_currency).toBe('INR');
+      expect(st?.currency).toBe('USD');
+      expect(st?.amount_minor).toBe(2000);
+    });
+
+    // Display switches cleanly to Rupee symbol
+    await waitFor(() => {
+      expect(screen.getAllByText(/₹/).length).toBeGreaterThan(0);
+    });
+  });
+
+  it('handles invite preview, UI joining, duplicate prevention, limit exhaustion, redirect preservation, and admin-only removal', async () => {
+    harness.seedUser({
+      id: 'user-d',
+      email: 'carol@tripsplit.test',
+      password: 'Password123!',
+      name: 'Carol Danvers',
+    });
+
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'Goa Beach Weekend',
+      subtitle: 'Invite sharing verification',
+      region: 'Goa, India',
+      mapTheme: 'coastal',
+      startDate: '2026-11-10',
+      endDate: '2026-11-13',
+      status: 'upcoming',
+      baseCurrency: 'INR',
+      budget: 60000,
+      memberIds: ['user-a'],
+      accentColor: '#0D9488',
+      days: [{ date: '2026-11-10', label: 'Nov 10', summary: 'Arrival' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const singleUseInvite = await createTripInviteInDb(tripId, 'user-a', {
+      role: 'member',
+      expiresInDays: 7,
+      maxUses: 1,
+    });
+    expect(singleUseInvite.code).toMatch(/^TS-[A-HJ-NP-Z2-9]{8}$/);
+
+    // 1. Unauthenticated guest visiting /join/:code preserves redirect through login/register switch
+    harness.setSession(null);
+    const unauthRender = renderCloudAppAt(`/join/${singleUseInvite.code}`);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Create an account/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: /Create your TripSplit account/i })
+      ).toBeInTheDocument();
+    });
+    unauthRender.unmount();
+
+    // 2. Authenticated user-b previews /join/:code, sees trip & inviter info, and accepts
+    harness.setSession('user-b');
+    const guestRender = renderCloudAppAt(`/join/${singleUseInvite.code}`);
+
+    await waitFor(() => {
+      expect(screen.getByText('Goa Beach Weekend')).toBeInTheDocument();
+      expect(screen.getByText(/Alice Admin/i)).toBeInTheDocument();
+      expect(screen.getByText(/Valid Invite/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Accept & Join Trip/i })
+    );
+
+    await waitFor(() => {
+      const tm = harness.db.trip_members.find(
+        (m) => m.trip_id === tripId && m.user_id === 'user-b'
+      );
+      expect(tm?.status).toBe('active');
+      expect(tm?.role).toBe('member');
+    });
+    guestRender.unmount();
+
+    // 3. Re-checking single-use invite as existing active member prevents duplicate join in UI even at limit
+    const previewAsExisting = await previewTripInviteFromDb(singleUseInvite.code);
+    expect(previewAsExisting?.alreadyMember).toBe(true);
+    expect(previewAsExisting?.useCount).toBe(1);
+
+    const revisitRender = renderCloudAppAt(`/join/${singleUseInvite.code}`);
+    await waitFor(() => {
+      expect(
+        screen.getByText(/You are already an active member of this trip\./i)
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /Open Trip Workspace/i })
+      ).toBeInTheDocument();
+    });
+    revisitRender.unmount();
+
+    // Calling acceptTripInviteInDb on a multi-use invite when already active preserves use_count & single row
+    harness.setSession('user-a');
+    const multiInvite = await createTripInviteInDb(tripId, 'user-a', {
+      role: 'member',
+      expiresInDays: 7,
+      maxUses: 3,
+    });
+    harness.setSession('user-b');
+    const sameTripId = await acceptTripInviteInDb(multiInvite.code);
+    expect(sameTripId).toBe(tripId);
+    const updatedMultiInvite = harness.db.trip_invites.find(
+      (i) => i.code === multiInvite.code
+    );
+    expect(updatedMultiInvite?.use_count).toBe(0);
+    expect(
+      harness.db.trip_members.filter(
+        (m) => m.trip_id === tripId && m.user_id === 'user-b'
+      )
+    ).toHaveLength(1);
+
+    // 4. Non-admin member cannot create invite or remove members (RLS enforced)
+    await expect(
+      createTripInviteInDb(tripId, 'user-b', { role: 'member' })
+    ).rejects.toThrow(/admin role required/i);
+    await expect(removeTripMemberFromDb(tripId, 'user-a')).rejects.toThrow(
+      /only trip admins can remove members/i
+    );
+
+    // 5. Fourth user (user-d) is blocked because single-use invite reached max_uses = 1
+    harness.setSession('user-d');
+    const exhaustedRender = renderCloudAppAt(`/join/${singleUseInvite.code}`);
+    await waitFor(() => {
+      expect(screen.getByText(/Limit Reached/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/This invite link has reached its usage limit/i)
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('button', { name: /Accept & Join Trip/i })
+    ).toBeDisabled();
+    exhaustedRender.unmount();
+
+    // 6. Admin can remove member from trip
+    harness.setSession('user-a');
+    await removeTripMemberFromDb(tripId, 'user-b');
+    expect(
+      harness.db.trip_members.some(
+        (m) => m.trip_id === tripId && m.user_id === 'user-b'
+      )
+    ).toBe(false);
+  });
+
+  it('handles ErrorBoundary fallback and workspace load error with working Retry recovery', async () => {
+    const Thrower = () => {
+      throw new Error('Synthetic UI crash');
+    };
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const boundaryRender = render(
+      <ErrorBoundary>
+        <Thrower />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+    expect(screen.getByText(/Synthetic UI crash/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Try Again/i })).toBeInTheDocument();
+    boundaryRender.unmount();
+    errSpy.mockRestore();
+
+    harness.setSession('user-a');
+    await createTripInDb({
+      title: 'Recovery Check Trip',
+      subtitle: 'Retry check',
+      region: 'Japan',
+      mapTheme: 'metro',
+      startDate: '2026-10-01',
+      endDate: '2026-10-03',
+      status: 'upcoming',
+      baseCurrency: 'JPY',
+      budget: 90000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-10-01', label: 'Oct 1', summary: 'Arrival' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    harness.failTripsSelect = true;
+    renderCloudAppAt('/');
+
+    await waitFor(() => {
+      expect(screen.getByText(/Could not sync your trips/i)).toBeInTheDocument();
+      expect(
+        screen.getAllByText(/Simulated network timeout/i).length
+      ).toBeGreaterThan(0);
+    });
+
+    harness.failTripsSelect = false;
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Recovery Check Trip').length).toBeGreaterThan(
+        0
+      );
+    });
+  });
+
+  it('persists Fixed Trip Cost expenses, offers all active members including late joiners, renders badge, and updates balances', async () => {
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'Alpine Villa Week',
+      subtitle: 'Fixed cost verification',
+      region: 'Switzerland',
+      mapTheme: 'alpine',
+      startDate: '2026-10-01',
+      endDate: '2026-10-06',
+      status: 'active',
+      baseCurrency: 'CHF',
+      budget: 2400,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-10-01', label: 'Oct 1', summary: 'Check-in' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const invite = await createTripInviteInDb(tripId, 'user-a', { role: 'member' });
+    harness.setSession('user-b');
+    await acceptTripInviteInDb(invite.code);
+    // Simulate Bob joining late (Oct 4) while trip started Oct 1
+    const bobRow = harness.db.trip_members.find(
+      (m) => m.trip_id === tripId && m.user_id === 'user-b'
+    );
+    if (bobRow) {
+      bobRow.joined_at = '2026-10-04T10:00:00Z';
+    }
+
+    harness.setSession('user-a');
+    renderCloudAppAt(`/trips/${tripId}?tab=expenses`);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: 'Alpine Villa Week' })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Add Expense/i })[0]);
+
+    const descInput = await screen.findByLabelText(/Description/i);
+    fireEvent.change(descInput, { target: { value: 'Chalet Base Deposit' } });
+    fireEvent.change(screen.getByLabelText(/^Amount/i), {
+      target: { value: '600' },
+    });
+
+    // Initially on 2026-10-01 (before Bob's Oct 4 join), Bob is excluded (1 traveler)
+    expect(screen.getByText(/Split between \(1 travelers\)/i)).toBeInTheDocument();
+
+    // Toggling Fixed Trip Cost ON offers/selects all active members including late joiner Bob
+    fireEvent.click(screen.getByLabelText(/Fixed Trip Cost/i));
+    expect(screen.getByText(/Split between \(2 travelers\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Chalet Base Deposit')).toBeInTheDocument();
+      expect(screen.getByText('Fixed Cost')).toBeInTheDocument();
+    });
+
+    expect(harness.db.expenses).toHaveLength(1);
+    expect(harness.db.expenses[0].is_fixed_cost).toBe(true);
+    expect(harness.db.expense_splits).toHaveLength(2);
+
+    const ws = await fetchWorkspaceData('user-a');
+    const balances = calculateMemberBalances(
+      ['user-a', 'user-b'],
+      ws.expenses,
+      ws.settlements,
+      'CHF'
+    );
+    expect(balances.find((b) => b.memberId === 'user-a')?.netBalance).toBe(300);
+    expect(balances.find((b) => b.memberId === 'user-b')?.netBalance).toBe(-300);
   });
 });

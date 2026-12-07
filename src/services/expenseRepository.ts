@@ -1,5 +1,5 @@
 import { getSupabaseClient } from '../lib/supabase';
-import { Expense, Settlement } from '../types';
+import { CurrencyCode, Expense, Settlement } from '../types';
 import {
   DbExpenseRow,
   DbSettlementRow,
@@ -16,26 +16,42 @@ export async function createExpenseInDb(
   if (!supabase) throw new Error('Supabase client not configured');
 
   const baseCurrency = payload.baseCurrency ?? payload.currency;
-  const { data: expRow, error: expErr } = await supabase
+  const rowPayload: Record<string, unknown> = {
+    trip_id: payload.tripId,
+    title: payload.title,
+    amount_minor: toMinorUnits(payload.amount, payload.currency),
+    currency: payload.currency,
+    base_currency: baseCurrency,
+    exchange_rate_to_base: payload.exchangeRateToBase ?? 1,
+    amount_in_base_minor: toMinorUnits(payload.amountInBase, baseCurrency),
+    expense_date: payload.date,
+    category: payload.category,
+    paid_by: payload.paidById,
+    split_type: payload.splitType,
+    is_fixed_cost: Boolean(payload.isFixedCost),
+    linked_stop_id: payload.linkedStopId ?? null,
+    notes: payload.notes ?? null,
+    created_by: createdBy,
+  };
+
+  let { data: expRow, error: expErr } = await supabase
     .from('expenses')
-    .insert({
-      trip_id: payload.tripId,
-      title: payload.title,
-      amount_minor: toMinorUnits(payload.amount, payload.currency),
-      currency: payload.currency,
-      base_currency: baseCurrency,
-      exchange_rate_to_base: payload.exchangeRateToBase ?? 1,
-      amount_in_base_minor: toMinorUnits(payload.amountInBase, baseCurrency),
-      expense_date: payload.date,
-      category: payload.category,
-      paid_by: payload.paidById,
-      split_type: payload.splitType,
-      linked_stop_id: payload.linkedStopId ?? null,
-      notes: payload.notes ?? null,
-      created_by: createdBy,
-    })
+    .insert(rowPayload)
     .select('*')
     .single();
+
+  if (
+    expErr &&
+    !payload.isFixedCost &&
+    expErr.message.toLowerCase().includes('is_fixed_cost')
+  ) {
+    delete rowPayload.is_fixed_cost;
+    ({ data: expRow, error: expErr } = await supabase
+      .from('expenses')
+      .insert(rowPayload)
+      .select('*')
+      .single());
+  }
 
   if (expErr || !expRow) {
     throw new Error(expErr?.message ?? 'Failed to save expense');
@@ -75,26 +91,43 @@ export async function updateExpenseInDb(
   if (!supabase) throw new Error('Supabase client not configured');
 
   const baseCurrency = payload.baseCurrency ?? payload.currency;
-  const { data: expRow, error: expErr } = await supabase
+  const rowPatch: Record<string, unknown> = {
+    trip_id: payload.tripId,
+    title: payload.title,
+    amount_minor: toMinorUnits(payload.amount, payload.currency),
+    currency: payload.currency,
+    base_currency: baseCurrency,
+    exchange_rate_to_base: payload.exchangeRateToBase ?? 1,
+    amount_in_base_minor: toMinorUnits(payload.amountInBase, baseCurrency),
+    expense_date: payload.date,
+    category: payload.category,
+    paid_by: payload.paidById,
+    split_type: payload.splitType,
+    is_fixed_cost: Boolean(payload.isFixedCost),
+    linked_stop_id: payload.linkedStopId ?? null,
+    notes: payload.notes ?? null,
+  };
+
+  let { data: expRow, error: expErr } = await supabase
     .from('expenses')
-    .update({
-      trip_id: payload.tripId,
-      title: payload.title,
-      amount_minor: toMinorUnits(payload.amount, payload.currency),
-      currency: payload.currency,
-      base_currency: baseCurrency,
-      exchange_rate_to_base: payload.exchangeRateToBase ?? 1,
-      amount_in_base_minor: toMinorUnits(payload.amountInBase, baseCurrency),
-      expense_date: payload.date,
-      category: payload.category,
-      paid_by: payload.paidById,
-      split_type: payload.splitType,
-      linked_stop_id: payload.linkedStopId ?? null,
-      notes: payload.notes ?? null,
-    })
+    .update(rowPatch)
     .eq('id', expenseId)
     .select('*')
     .single();
+
+  if (
+    expErr &&
+    !payload.isFixedCost &&
+    expErr.message.toLowerCase().includes('is_fixed_cost')
+  ) {
+    delete rowPatch.is_fixed_cost;
+    ({ data: expRow, error: expErr } = await supabase
+      .from('expenses')
+      .update(rowPatch)
+      .eq('id', expenseId)
+      .select('*')
+      .single());
+  }
 
   if (expErr || !expRow) {
     throw new Error(expErr?.message ?? 'Failed to update expense');
@@ -202,6 +235,56 @@ export async function deleteSettlementInDb(settlementId: string): Promise<void> 
   const { error } = await supabase
     .from('settlements')
     .delete()
+    .eq('id', settlementId);
+  if (error) throw new Error(error.message);
+}
+
+export async function updateExpenseBaseSnapshotInDb(
+  expenseId: string,
+  snapshot: {
+    baseCurrency: CurrencyCode;
+    exchangeRateToBase: number;
+    amountInBase: number;
+  }
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Supabase client not configured');
+
+  const { error } = await supabase
+    .from('expenses')
+    .update({
+      base_currency: snapshot.baseCurrency,
+      exchange_rate_to_base: snapshot.exchangeRateToBase,
+      amount_in_base_minor: toMinorUnits(
+        snapshot.amountInBase,
+        snapshot.baseCurrency
+      ),
+    })
+    .eq('id', expenseId);
+  if (error) throw new Error(error.message);
+}
+
+export async function updateSettlementBaseSnapshotInDb(
+  settlementId: string,
+  snapshot: {
+    baseCurrency: CurrencyCode;
+    exchangeRateToBase: number;
+    amountInBase: number;
+  }
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Supabase client not configured');
+
+  const { error } = await supabase
+    .from('settlements')
+    .update({
+      base_currency: snapshot.baseCurrency,
+      exchange_rate_to_base: snapshot.exchangeRateToBase,
+      amount_in_base_minor: toMinorUnits(
+        snapshot.amountInBase,
+        snapshot.baseCurrency
+      ),
+    })
     .eq('id', settlementId);
   if (error) throw new Error(error.message);
 }

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Loader2, Lock, Mail, User } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TripSplitLogo } from '../components/layout/AppShell';
@@ -13,10 +13,10 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
     authLoading,
     signIn,
     signUp,
-    setActiveNav,
     pushToast,
   } = useApp();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
 
   const [name, setName] = useState('');
@@ -27,9 +27,34 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
   const [confirmationNotice, setConfirmationNotice] = useState('');
 
   const isRegister = mode === 'register';
-  const redirectTarget = searchParams.get('redirect') || '/';
+  const rawRedirect = searchParams.get('redirect') || '/';
+  const redirectTarget =
+    rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+      ? rawRedirect
+      : '/';
 
-  if (isCloudMode && !authLoading && isAuthenticated) {
+  useEffect(() => {
+    setError('');
+    setConfirmationNotice('');
+  }, [mode]);
+
+  if (isCloudMode && authLoading) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center py-6 animate-fade-in">
+        <Card className="w-full max-w-md p-8 flex flex-col items-center gap-3 text-center">
+          <Loader2 className="h-6 w-6 animate-spin text-[#3B5BDB]" />
+          <p className="text-sm font-semibold text-[#0F172A]">
+            Checking your session…
+          </p>
+          <p className="text-xs text-[#64748B]">
+            Restoring TripSplit authentication state.
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (isCloudMode && !authLoading && isAuthenticated && !submitting) {
     return <Navigate to={redirectTarget} replace />;
   }
 
@@ -63,7 +88,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
     setError('');
     try {
       const res = isRegister
-        ? await signUp(name, email, password)
+        ? await signUp(name, email, password, redirectTarget)
         : await signIn(email, password);
 
       if (res.error) {
@@ -229,7 +254,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
               Already have an account?{' '}
               <button
                 type="button"
-                onClick={() => setActiveNav('login')}
+                onClick={() => navigate(`/login${location.search}`)}
                 className="font-semibold text-[#3B5BDB] hover:underline cursor-pointer"
               >
                 Sign in
@@ -240,7 +265,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
               New to TripSplit?{' '}
               <button
                 type="button"
-                onClick={() => setActiveNav('register')}
+                onClick={() => navigate(`/register${location.search}`)}
                 className="font-semibold text-[#3B5BDB] hover:underline cursor-pointer"
               >
                 Create an account

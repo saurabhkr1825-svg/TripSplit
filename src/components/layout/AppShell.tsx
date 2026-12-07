@@ -84,8 +84,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
     currentUser,
     isSyncing,
     triggerSyncPreview,
+    isCloudMode,
+    isAuthenticated,
+    authLoading,
   } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const showWorkspaceChrome = !isCloudMode || (isAuthenticated && !authLoading);
 
   const selectedTrip = trips.find((t) => t.id === selectedTripId);
 
@@ -95,6 +100,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
     if (activeNav === 'stays') return 'Stays & Bookings';
     if (activeNav === 'login') return 'Sign In';
     if (activeNav === 'register') return 'Create Account';
+    if (activeNav === 'auth-callback') return 'Email Confirmation';
     if (activeNav === 'not-found') return 'Not Found';
     const item = NAV_ITEMS.find((n) => n.id === activeNav);
     return item?.label ?? 'Dashboard';
@@ -245,13 +251,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
 
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-[#E2E8F0] z-30">
-        {renderSidebarContent()}
-      </aside>
+      {/* Desktop Sidebar (authenticated/workspace only) */}
+      {showWorkspaceChrome && (
+        <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-[#E2E8F0] z-30">
+          {renderSidebarContent()}
+        </aside>
+      )}
 
       {/* Tablet/Mobile Slide-Over Drawer */}
-      {mobileMenuOpen && (
+      {showWorkspaceChrome && mobileMenuOpen && (
         <div
           className="fixed inset-0 z-50 lg:hidden flex"
           role="dialog"
@@ -268,21 +276,29 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div
+        className={`flex-1 flex flex-col min-w-0 ${
+          showWorkspaceChrome ? 'lg:pl-64' : ''
+        }`}
+      >
         {/* Top Navigation Bar */}
         <header className="sticky top-0 z-20 h-16 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
-              className="lg:hidden h-9 w-9 rounded-lg border border-[#E2E8F0] flex items-center justify-center text-[#475569] hover:bg-[#F8FAFC] cursor-pointer shrink-0"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
+            {showWorkspaceChrome ? (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open menu"
+                className="lg:hidden h-9 w-9 rounded-lg border border-[#E2E8F0] flex items-center justify-center text-[#475569] hover:bg-[#F8FAFC] cursor-pointer shrink-0"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+            ) : (
+              <TripSplitLogo />
+            )}
 
             <div className="flex items-center gap-2 min-w-0">
-              {activeNav === 'trips' && selectedTrip ? (
+              {!showWorkspaceChrome ? null : activeNav === 'trips' && selectedTrip ? (
                 <div className="flex items-center gap-1.5 text-sm min-w-0">
                   <button
                     type="button"
@@ -304,40 +320,59 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden lg:inline-block">
-              <GetAppMenuButton variant="topbar" placement="down" align="right" />
-            </div>
+          {showWorkspaceChrome ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden lg:inline-block">
+                <GetAppMenuButton variant="topbar" placement="down" align="right" />
+              </div>
 
-            <button
-              type="button"
-              onClick={triggerSyncPreview}
-              aria-label="Sync workspace"
-              title="Sync & preview loading state"
-              className="hidden sm:inline-flex h-9 w-9 rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] items-center justify-center text-[#475569] hover:text-[#0F172A] transition-colors cursor-pointer"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${isSyncing ? 'animate-spin text-[#3B5BDB]' : ''}`}
-              />
-            </button>
-
-            <div className="hidden sm:flex">
-              <Button
-                variant="coral"
-                size="sm"
-                onClick={() => openQuickExpense()}
+              <button
+                type="button"
+                onClick={triggerSyncPreview}
+                aria-label="Sync workspace"
+                title="Sync & preview loading state"
+                className="hidden sm:inline-flex h-9 w-9 rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] items-center justify-center text-[#475569] hover:text-[#0F172A] transition-colors cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add Expense</span>
-                <kbd className="hidden xl:inline-block ml-1 px-1.5 py-0.5 text-[10px] font-semibold bg-white/20 rounded">
-                  E
-                </kbd>
+                <RefreshCw
+                  className={`h-4 w-4 ${isSyncing ? 'animate-spin text-[#3B5BDB]' : ''}`}
+                />
+              </button>
+
+              <div className="hidden sm:flex">
+                <Button
+                  variant="coral"
+                  size="sm"
+                  onClick={() => openQuickExpense()}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Expense</span>
+                  <kbd className="hidden xl:inline-block ml-1 px-1.5 py-0.5 text-[10px] font-semibold bg-white/20 rounded">
+                    E
+                  </kbd>
+                </Button>
+              </div>
+
+              <NotificationsPopover />
+              <ProfilePopover />
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                variant={activeNav === 'login' ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setActiveNav('login')}
+              >
+                Log in
+              </Button>
+              <Button
+                variant={activeNav === 'register' ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setActiveNav('register')}
+              >
+                Sign up
               </Button>
             </div>
-
-            <NotificationsPopover />
-            <ProfilePopover />
-          </div>
+          )}
         </header>
 
         {/* Page Body */}
@@ -348,19 +383,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
         {/* Workspace Footer with landmarks & mobile-accessible Language / App menus */}
         <footer
           role="contentinfo"
-          className="bg-white border-t border-[#E2E8F0] px-4 sm:px-6 lg:px-8 pt-4 pb-24 md:py-4"
+          className={`bg-white border-t border-[#E2E8F0] px-4 sm:px-6 lg:px-8 ${
+            showWorkspaceChrome ? 'pt-4 pb-24 md:py-4' : 'py-4'
+          }`}
         >
           <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="flex items-center gap-4 flex-wrap text-xs text-[#64748B]">
               <span className="font-semibold text-[#0F172A]">TripSplit</span>
-              {(
-                [
-                  { id: 'dashboard', label: 'Dashboard', href: '/' },
-                  { id: 'templates', label: 'Trip Templates', href: '/templates' },
-                  { id: 'stays', label: 'Stays & Bookings', href: '/stays' },
-                  { id: 'login', label: 'Log in', href: '/login' },
-                  { id: 'register', label: 'Sign up', href: '/register' },
-                ] as const
+              {(showWorkspaceChrome
+                ? ([
+                    { id: 'dashboard', label: 'Dashboard', href: '/' },
+                    { id: 'templates', label: 'Trip Templates', href: '/templates' },
+                    { id: 'stays', label: 'Stays & Bookings', href: '/stays' },
+                  ] as const)
+                : ([
+                    { id: 'login', label: 'Log in', href: '/login' },
+                    { id: 'register', label: 'Sign up', href: '/register' },
+                  ] as const)
               ).map((lnk) => (
                 <a
                   key={lnk.id}
@@ -377,7 +416,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <GetAppMenuButton variant="footer" placement="up" align="left" />
+              {showWorkspaceChrome && (
+                <GetAppMenuButton variant="footer" placement="up" align="left" />
+              )}
               <ChangeLanguageMenu placement="up" align="right" />
             </div>
           </div>
@@ -385,63 +426,65 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav
-        aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E2E8F0] px-2 py-1.5 flex items-center justify-around"
-      >
-        <button
-          type="button"
-          onClick={() => setActiveNav('dashboard')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-            activeNav === 'dashboard' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
-          }`}
+      {showWorkspaceChrome && (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E2E8F0] px-2 py-1.5 flex items-center justify-around"
         >
-          <LayoutDashboard className="h-5 w-5" />
-          <span>Home</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveNav('dashboard')}
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+              activeNav === 'dashboard' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
+            }`}
+          >
+            <LayoutDashboard className="h-5 w-5" />
+            <span>Home</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveNav('trips')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-            activeNav === 'trips' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
-          }`}
-        >
-          <Compass className="h-5 w-5" />
-          <span>Trips</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveNav('trips')}
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+              activeNav === 'trips' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
+            }`}
+          >
+            <Compass className="h-5 w-5" />
+            <span>Trips</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => openQuickExpense()}
-          aria-label="Quick add expense"
-          className="flex items-center justify-center h-11 w-11 -mt-5 rounded-full bg-[#F0523A] text-white shadow-[0_4px_12px_rgba(240,82,58,0.35)] border-2 border-white cursor-pointer"
-        >
-          <Plus className="h-5 w-5" />
-        </button>
+          <button
+            type="button"
+            onClick={() => openQuickExpense()}
+            aria-label="Quick add expense"
+            className="flex items-center justify-center h-11 w-11 -mt-5 rounded-full bg-[#F0523A] text-white shadow-[0_4px_12px_rgba(240,82,58,0.35)] border-2 border-white cursor-pointer"
+          >
+            <Plus className="h-5 w-5" />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveNav('expenses')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-            activeNav === 'expenses' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
-          }`}
-        >
-          <Receipt className="h-5 w-5" />
-          <span>Expenses</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveNav('expenses')}
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+              activeNav === 'expenses' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
+            }`}
+          >
+            <Receipt className="h-5 w-5" />
+            <span>Expenses</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveNav('analytics')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-            activeNav === 'analytics' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
-          }`}
-        >
-          <BarChart3 className="h-5 w-5" />
-          <span>Analytics</span>
-        </button>
-      </nav>
+          <button
+            type="button"
+            onClick={() => setActiveNav('analytics')}
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+              activeNav === 'analytics' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
+            }`}
+          >
+            <BarChart3 className="h-5 w-5" />
+            <span>Analytics</span>
+          </button>
+        </nav>
+      )}
     </div>
   );
 };

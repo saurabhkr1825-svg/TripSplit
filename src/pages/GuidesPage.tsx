@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { CurrencyCode, Trip } from '../types';
-import { formatCurrency } from '../utils/currency';
+import { convertCurrency, formatCurrency } from '../utils/currency';
 import { generateTripDays } from '../utils/dates';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -122,7 +122,7 @@ const GUIDE_TEMPLATES: GuideTemplate[] = [
 ];
 
 export const GuidesPage: React.FC = () => {
-  const { addTrip, members, currentUserId, pushToast } = useApp();
+  const { addTrip, members, currentUserId, preferredCurrency, pushToast } = useApp();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
   const [likedIds, setLikedIds] = useState<string[]>([]);
@@ -163,8 +163,12 @@ export const GuidesPage: React.FC = () => {
       startDate: safeDays[0].date,
       endDate: safeDays[safeDays.length - 1].date,
       status: 'planning',
-      baseCurrency: guide.currency,
-      budget: guide.estimatedGroupTotal,
+      baseCurrency: preferredCurrency,
+      budget: convertCurrency(
+        guide.estimatedGroupTotal,
+        guide.currency,
+        preferredCurrency
+      ),
       memberIds: members.map((m) => m.id),
       accentColor: '#3B5BDB',
       days: safeDays,
@@ -334,7 +338,11 @@ export const GuidesPage: React.FC = () => {
                     </span>
                     <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
                       <Users className="h-3.5 w-3.5 text-[#3B5BDB]" />
-                      ~{formatCurrency(perPerson, guide.currency)}/person
+                      ~{formatCurrency(
+                        convertCurrency(perPerson, guide.currency, preferredCurrency),
+                        preferredCurrency
+                      )}
+                      /person
                     </span>
                   </div>
 

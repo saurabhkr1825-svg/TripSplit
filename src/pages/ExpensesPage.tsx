@@ -2,13 +2,14 @@ import React, { useState } from 'react';
 import { Pencil, Plus, Receipt, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ExpenseCategory } from '../types';
-import { formatCurrency } from '../utils/currency';
+import { formatCurrency, getExpenseAmountInCurrency } from '../utils/currency';
 import { getMemberById } from '../utils/settlements';
 import { Avatar } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { EmptyState } from '../components/ui/EmptyState';
+import { EmptyState, WorkspaceErrorState } from '../components/ui/EmptyState';
+import { ExpensesPageSkeleton } from '../components/ui/Skeleton';
 import { BalancesAndSettlements } from '../components/expenses/BalancesAndSettlements';
 
 export const ExpensesPage: React.FC<{
@@ -18,6 +19,10 @@ export const ExpensesPage: React.FC<{
     trips,
     expenses,
     members,
+    dataLoading,
+    isSyncing,
+    workspaceError,
+    refreshWorkspace,
     openQuickExpense,
     deleteExpense,
     showConfirm,
@@ -31,6 +36,21 @@ export const ExpensesPage: React.FC<{
     'all'
   );
   const [search, setSearch] = useState('');
+
+  if ((dataLoading || isSyncing) && trips.length === 0) {
+    return <ExpensesPageSkeleton />;
+  }
+
+  if (workspaceError && trips.length === 0) {
+    return (
+      <WorkspaceErrorState
+        title="Unable to load expenses"
+        message={workspaceError}
+        onRetry={() => void refreshWorkspace()}
+        retrying={dataLoading}
+      />
+    );
+  }
 
   const activeTrip = trips.find((t) => t.id === selectedTripId) ?? trips[0];
 
@@ -207,9 +227,14 @@ export const ExpensesPage: React.FC<{
                           className="hover:bg-[#F8FAFC] transition-colors"
                         >
                           <td className="py-3.5 px-4">
-                            <p className="font-semibold text-[#0F172A]">
-                              {exp.title}
-                            </p>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-semibold text-[#0F172A]">
+                                {exp.title}
+                              </p>
+                              {exp.isFixedCost && (
+                                <Badge variant="indigo">Fixed Cost</Badge>
+                              )}
+                            </div>
                             <p className="text-xs text-[#64748B]">
                               {exp.date}
                               {exp.notes ? ` · ${exp.notes}` : ''}
@@ -232,7 +257,19 @@ export const ExpensesPage: React.FC<{
                             {exp.splitType} · {exp.splits.length} travelers
                           </td>
                           <td className="py-3.5 px-4 text-right font-bold text-[#0F172A] tabular-nums">
-                            {formatCurrency(exp.amount, exp.currency)}
+                            <div>{formatCurrency(exp.amount, exp.currency)}</div>
+                            {activeTrip && exp.currency !== activeTrip.baseCurrency && (
+                              <div className="text-[11px] font-medium text-[#64748B]">
+                                ≈{' '}
+                                {formatCurrency(
+                                  getExpenseAmountInCurrency(
+                                    exp,
+                                    activeTrip.baseCurrency
+                                  ),
+                                  activeTrip.baseCurrency
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-right">
                             <div className="inline-flex items-center gap-1">
@@ -283,16 +320,35 @@ export const ExpensesPage: React.FC<{
                   <Card key={exp.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#0F172A] truncate">
-                          {exp.title}
-                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="text-sm font-bold text-[#0F172A] truncate">
+                            {exp.title}
+                          </p>
+                          {exp.isFixedCost && (
+                            <Badge variant="indigo">Fixed Cost</Badge>
+                          )}
+                        </div>
                         <p className="text-xs text-[#64748B]">
                           {exp.date} · {exp.category}
                         </p>
                       </div>
-                      <span className="text-sm font-extrabold text-[#0F172A] tabular-nums shrink-0">
-                        {formatCurrency(exp.amount, exp.currency)}
-                      </span>
+                      <div className="text-right tabular-nums shrink-0">
+                        <span className="text-sm font-extrabold text-[#0F172A] block">
+                          {formatCurrency(exp.amount, exp.currency)}
+                        </span>
+                        {activeTrip && exp.currency !== activeTrip.baseCurrency && (
+                          <span className="text-[11px] font-medium text-[#64748B] block">
+                            ≈{' '}
+                            {formatCurrency(
+                              getExpenseAmountInCurrency(
+                                exp,
+                                activeTrip.baseCurrency
+                              ),
+                              activeTrip.baseCurrency
+                            )}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1F5F9]">

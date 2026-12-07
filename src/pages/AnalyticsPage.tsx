@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Calendar, Layers, TrendingUp, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { CurrencyCode } from '../types';
@@ -12,15 +12,46 @@ import {
 import { calculateMemberBalances, getMemberById } from '../utils/settlements';
 import { Avatar } from '../components/ui/Avatar';
 import { Card } from '../components/ui/Card';
+import { WorkspaceErrorState } from '../components/ui/EmptyState';
+import { AnalyticsPageSkeleton } from '../components/ui/Skeleton';
 import { CategoryChart } from '../components/analytics/CategoryChart';
 import { DailyTrendChart } from '../components/analytics/DailyTrendChart';
 import { PaidVsConsumedChart } from '../components/analytics/PaidVsConsumedChart';
 
 export const AnalyticsPage: React.FC = () => {
-  const { trips, expenses, settlements, members, preferredCurrency } = useApp();
+  const {
+    trips,
+    expenses,
+    settlements,
+    members,
+    preferredCurrency,
+    dataLoading,
+    isSyncing,
+    workspaceError,
+    refreshWorkspace,
+  } = useApp();
   const [selectedTripId, setSelectedTripId] = useState<string>('all');
   const [displayCurrency, setDisplayCurrency] =
     useState<CurrencyCode>(preferredCurrency);
+
+  useEffect(() => {
+    setDisplayCurrency(preferredCurrency);
+  }, [preferredCurrency]);
+
+  if ((dataLoading || isSyncing) && trips.length === 0) {
+    return <AnalyticsPageSkeleton />;
+  }
+
+  if (workspaceError && trips.length === 0) {
+    return (
+      <WorkspaceErrorState
+        title="Unable to load analytics"
+        message={workspaceError}
+        onRetry={() => void refreshWorkspace()}
+        retrying={dataLoading}
+      />
+    );
+  }
 
   const activeTrip =
     selectedTripId === 'all'
@@ -52,18 +83,16 @@ export const AnalyticsPage: React.FC = () => {
     effectiveCurrency
   );
 
-  const totalSpend = fromMinorUnits(
-    scopedExpenses.reduce(
-      (sum, e) =>
-        sum +
-        toMinorUnits(
-          getExpenseAmountInCurrency(e, effectiveCurrency),
-          effectiveCurrency
-        ),
-      0
-    ),
-    effectiveCurrency
+  const totalSpendMinor = scopedExpenses.reduce(
+    (sum, e) =>
+      sum +
+      toMinorUnits(
+        getExpenseAmountInCurrency(e, effectiveCurrency),
+        effectiveCurrency
+      ),
+    0
   );
+  const totalSpend = fromMinorUnits(totalSpendMinor, effectiveCurrency);
 
   // Top Category
   const catMap = new Map<string, number>();
@@ -95,7 +124,12 @@ export const AnalyticsPage: React.FC = () => {
       ] as const)
     : undefined;
   const avgPerPerson =
-    scopedMemberIds.length > 0 ? totalSpend / scopedMemberIds.length : 0;
+    scopedMemberIds.length > 0
+      ? fromMinorUnits(
+          Math.round(totalSpendMinor / scopedMemberIds.length),
+          effectiveCurrency
+        )
+      : 0;
 
   return (
     <div className="space-y-6 animate-fade-in">

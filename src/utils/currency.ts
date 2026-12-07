@@ -20,6 +20,10 @@ export function getCurrencyDecimals(currency: CurrencyCode): number {
   return CURRENCY_META[currency]?.decimals ?? 2;
 }
 
+export function getCurrencySymbol(currencyCode: CurrencyCode = 'USD'): string {
+  return CURRENCY_META[currencyCode]?.symbol ?? '$';
+}
+
 /**
  * Converts a major-unit currency amount (e.g. 19.99) into integer minor units (e.g. 1999).
  */
@@ -74,8 +78,16 @@ export function convertWithRate(
 export function convertCurrency(
   amount: number,
   from: CurrencyCode,
-  to: CurrencyCode
+  to: CurrencyCode,
+  exchangeRate?: number
 ): number {
+  if (
+    exchangeRate !== undefined &&
+    Number.isFinite(exchangeRate) &&
+    exchangeRate > 0
+  ) {
+    return convertWithRate(amount, exchangeRate, to);
+  }
   if (from === to) {
     return fromMinorUnits(toMinorUnits(amount, to), to);
   }
@@ -205,19 +217,103 @@ export function getSettlementAmountInCurrency(
   return convertCurrency(settlement.amount, settlement.currency, targetCurrency);
 }
 
+/**
+ * Re-bases an expense to a new trip base currency while preserving the original
+ * transaction currency, original amount, and split amounts intact.
+ * Preserves historical custom FX ratios relative to the previous base currency.
+ */
+export function rebaseExpenseCurrency(
+  expense: Expense,
+  previousBase: CurrencyCode,
+  nextBase: CurrencyCode
+): Expense {
+  if (expense.baseCurrency === nextBase) {
+    return expense;
+  }
+
+  if (expense.currency === nextBase) {
+    return {
+      ...expense,
+      baseCurrency: nextBase,
+      exchangeRateToBase: 1,
+      amountInBase: fromMinorUnits(toMinorUnits(expense.amount, nextBase), nextBase),
+    };
+  }
+
+  const prevInOldBase = getExpenseAmountInCurrency(expense, previousBase);
+  const amountInBase = convertCurrency(prevInOldBase, previousBase, nextBase);
+  const effectiveRate =
+    expense.amount > 0
+      ? Number((amountInBase / expense.amount).toFixed(6))
+      : getExchangeRate(expense.currency, nextBase);
+
+  return {
+    ...expense,
+    baseCurrency: nextBase,
+    exchangeRateToBase: effectiveRate,
+    amountInBase,
+  };
+}
+
+/**
+ * Re-bases a settlement to a new trip base currency while keeping the original
+ * settlement currency and amount intact.
+ */
+export function rebaseSettlementCurrency(
+  settlement: Settlement,
+  previousBase: CurrencyCode,
+  nextBase: CurrencyCode
+): Settlement {
+  if (settlement.baseCurrency === nextBase) {
+    return settlement;
+  }
+
+  if (settlement.currency === nextBase) {
+    return {
+      ...settlement,
+      baseCurrency: nextBase,
+      exchangeRateToBase: 1,
+      amountInBase: fromMinorUnits(
+        toMinorUnits(settlement.amount, nextBase),
+        nextBase
+      ),
+    };
+  }
+
+  const prevInOldBase = getSettlementAmountInCurrency(settlement, previousBase);
+  const amountInBase = convertCurrency(prevInOldBase, previousBase, nextBase);
+  const effectiveRate =
+    settlement.amount > 0
+      ? Number((amountInBase / settlement.amount).toFixed(6))
+      : getExchangeRate(settlement.currency, nextBase);
+
+  return {
+    ...settlement,
+    baseCurrency: nextBase,
+    exchangeRateToBase: effectiveRate,
+    amountInBase,
+  };
+}
+
 export function formatCurrency(
   amount: number,
   currency: CurrencyCode = 'USD',
   options?: { compact?: boolean; showSign?: boolean }
 ): string {
-  const meta = CURRENCY_META[currency];
-  const absVal = Math.abs(amount);
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const meta = CURRENCY_META[currency] ?? CURRENCY_META.USD;
+  const symbol = getCurrencySymbol(currency);
+  const absVal = Math.abs(safeAmount);
   const threshold = 0.5 / Math.pow(10, meta.decimals);
   const sign =
-    amount < -threshold ? '-' : options?.showSign && amount > threshold ? '+' : '';
+    safeAmount < -threshold
+      ? '-'
+      : options?.showSign && safeAmount > threshold
+      ? '+'
+      : '';
 
   if (options?.compact && absVal >= 1000) {
-    return `${sign}${meta.symbol}${(absVal / 1000).toFixed(1)}k`;
+    return `${sign}${symbol}${(absVal / 1000).toFixed(1)}k`;
   }
 
   const locale = currency === 'INR' ? 'en-IN' : 'en-US';
@@ -226,5 +322,17 @@ export function formatCurrency(
     maximumFractionDigits: meta.decimals,
   }).format(absVal);
 
-  return `${sign}${meta.symbol}${formatted}`;
+  return `${sign}${symbol}${formatted}`;
+}
+
+export function formatMinorUnits(
+  amountMinor: number,
+  currencyCode: CurrencyCode = 'USD',
+  options?: { compact?: boolean; showSign?: boolean }
+): string {
+  return formatCurrency(
+    fromMinorUnits(amountMinor, currencyCode),
+    currencyCode,
+    options
+  );
 }

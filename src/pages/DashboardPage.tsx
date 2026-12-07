@@ -7,6 +7,7 @@ import {
   Plus,
   Receipt,
   TrendingUp,
+  UserPlus,
   Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -25,6 +26,7 @@ import { Avatar, AvatarStack } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
+import { WorkspaceErrorState } from '../components/ui/EmptyState';
 import { DashboardSkeleton } from '../components/ui/Skeleton';
 import { GetAppMenuButton } from '../components/layout/GetAppMenuButton';
 
@@ -49,7 +51,11 @@ export const DashboardPage: React.FC = () => {
     currentUser,
     preferredCurrency,
     isSyncing,
+    dataLoading,
+    workspaceError,
+    refreshWorkspace,
     openTripWorkspace,
+    openInviteModal,
     openQuickExpense,
     setCreateTripModalOpen,
     setActiveNav,
@@ -59,8 +65,19 @@ export const DashboardPage: React.FC = () => {
     'all' | 'expense' | 'itinerary' | 'settlement'
   >('all');
 
-  if (isSyncing) {
+  if (isSyncing || (dataLoading && trips.length === 0)) {
     return <DashboardSkeleton />;
+  }
+
+  if (workspaceError && trips.length === 0) {
+    return (
+      <WorkspaceErrorState
+        title="Could not sync your trips"
+        message={workspaceError}
+        onRetry={() => void refreshWorkspace()}
+        retrying={dataLoading}
+      />
+    );
   }
 
   // Total group spending across all trips in preferredCurrency
@@ -331,25 +348,43 @@ export const DashboardPage: React.FC = () => {
 
                   {/* Footer: Avatars & Your Balance */}
                   <div className="pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-2">
-                    <AvatarStack members={tripMembers} size="xs" />
+                    <div className="flex items-center gap-2">
+                      <AvatarStack members={tripMembers} size="xs" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openInviteModal(trip.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EDF2FF] text-[10px] font-semibold text-[#3B5BDB] transition-colors cursor-pointer"
+                      >
+                        <UserPlus className="h-2.5 w-2.5" />
+                        Invite
+                      </button>
+                    </div>
 
                     <div className="flex items-center gap-2">
-                      <span
-                        className={`text-xs font-bold tabular-nums ${
-                          myBal > 0.01
-                            ? 'text-[#059669]'
-                            : myBal < -0.01
-                            ? 'text-[#E11D48]'
-                            : 'text-[#64748B]'
-                        }`}
-                      >
-                        {Math.abs(myBal) < 0.02
-                          ? 'Settled'
-                          : `${myBal > 0 ? 'Owed ' : 'You owe '}${formatCurrency(
-                              Math.abs(myBal),
-                              trip.baseCurrency
-                            )}`}
-                      </span>
+                      {(() => {
+                        const myBalMinor = toMinorUnits(myBal, trip.baseCurrency);
+                        return (
+                          <span
+                            className={`text-xs font-bold tabular-nums ${
+                              myBalMinor > 0
+                                ? 'text-[#059669]'
+                                : myBalMinor < 0
+                                ? 'text-[#E11D48]'
+                                : 'text-[#64748B]'
+                            }`}
+                          >
+                            {myBalMinor === 0
+                              ? 'Settled'
+                              : `${myBalMinor > 0 ? 'Owed ' : 'You owe '}${formatCurrency(
+                                  Math.abs(myBal),
+                                  trip.baseCurrency
+                                )}`}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </Card>

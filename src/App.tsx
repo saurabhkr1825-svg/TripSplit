@@ -9,10 +9,12 @@ import {
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/layout/AppShell';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { DashboardSkeleton } from './components/ui/Skeleton';
 import { QuickExpenseModal } from './components/expenses/QuickExpenseModal';
 import { CreateTripModal } from './components/trips/CreateTripModal';
+import { TripMembersModal } from './components/trips/TripMembersModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { TripsPage } from './pages/TripsPage';
 import { TripWorkspacePage } from './pages/TripWorkspacePage';
@@ -21,9 +23,11 @@ import { AnalyticsPage } from './pages/AnalyticsPage';
 import { GuidesPage } from './pages/GuidesPage';
 import { HotelsPage } from './pages/HotelsPage';
 import { AuthPage } from './pages/AuthPage';
+import { AuthCallbackPage } from './pages/AuthCallbackPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { JoinTripPage } from './pages/JoinTripPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { hasAuthCallbackParams } from './services/authService';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -36,6 +40,14 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   }
 
   if (isCloudMode && !isAuthenticated) {
+    if (hasAuthCallbackParams(location.search, location.hash)) {
+      return (
+        <Navigate
+          to={`/auth/callback${location.search}${location.hash}`}
+          replace
+        />
+      );
+    }
     const redirect = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?redirect=${redirect}`} replace />;
   }
@@ -43,8 +55,25 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   return <>{children}</>;
 };
 
+const FallbackRoute: React.FC = () => {
+  const { isCloudMode, authLoading, isAuthenticated } = useApp();
+
+  if (isCloudMode && authLoading) {
+    return <DashboardSkeleton />;
+  }
+
+  if (isCloudMode && !isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <NotFoundPage />;
+};
+
 export const AppRoutes: React.FC = () => {
-  const { isCloudMode, isAuthenticated } = useApp();
+  const { trips, inviteModalTripId, closeInviteModal } = useApp();
+  const inviteModalTrip = inviteModalTripId
+    ? trips.find((t) => t.id === inviteModalTripId) ?? null
+    : null;
 
   return (
     <AppShell>
@@ -141,6 +170,7 @@ export const AppRoutes: React.FC = () => {
         <Route path="/hotels" element={<Navigate to="/stays" replace />} />
         <Route path="/login" element={<AuthPage mode="login" />} />
         <Route path="/register" element={<AuthPage mode="register" />} />
+        <Route path="/auth/callback" element={<AuthCallbackPage />} />
         <Route
           path="/settings"
           element={
@@ -149,20 +179,18 @@ export const AppRoutes: React.FC = () => {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="*"
-          element={
-            isCloudMode && !isAuthenticated ? (
-              <Navigate to="/login" replace />
-            ) : (
-              <NotFoundPage />
-            )
-          }
-        />
+        <Route path="*" element={<FallbackRoute />} />
       </Routes>
 
       <QuickExpenseModal />
       <CreateTripModal />
+      {inviteModalTrip && (
+        <TripMembersModal
+          open={Boolean(inviteModalTrip)}
+          onClose={closeInviteModal}
+          trip={inviteModalTrip}
+        />
+      )}
       <ConfirmDialog />
       <ToastContainer />
     </AppShell>
@@ -171,11 +199,13 @@ export const AppRoutes: React.FC = () => {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <AppProvider>
-        <AppRoutes />
-      </AppProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <AppProvider>
+          <AppRoutes />
+        </AppProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }
 

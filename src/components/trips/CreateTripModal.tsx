@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, UserPlus } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CurrencyCode, Trip, TripStatus } from '../../types';
-import { CURRENCY_META } from '../../utils/currency';
+import {
+  CURRENCY_META,
+  convertCurrency,
+  getCurrencyDecimals,
+  getCurrencySymbol,
+} from '../../utils/currency';
 import { generateTripDays, isEndDateBeforeStartDate } from '../../utils/dates';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
@@ -15,25 +20,32 @@ export const CreateTripModal: React.FC = () => {
     closeTripModal,
     members,
     currentUserId,
+    preferredCurrency,
+    isCloudMode,
+    openInviteModal,
     addTrip,
     updateTrip,
     setActiveNav,
   } = useApp();
 
   const isEditing = Boolean(editingTrip);
+  const defaultBudgetForPreferred = String(
+    convertCurrency(2400, 'USD', preferredCurrency)
+  );
 
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
   const [region, setRegion] = useState('');
   const [startDate, setStartDate] = useState('2027-01-15');
   const [endDate, setEndDate] = useState('2027-01-18');
-  const [currency, setCurrency] = useState<CurrencyCode>('USD');
-  const [budget, setBudget] = useState('2400');
+  const [currency, setCurrency] = useState<CurrencyCode>(preferredCurrency);
+  const [budget, setBudget] = useState(defaultBudgetForPreferred);
   const [mapTheme, setMapTheme] = useState<Trip['mapTheme']>('coastal');
   const [status, setStatus] = useState<TripStatus>('planning');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>(
     members.map((m) => m.id)
   );
+  const [inviteAfterCreate, setInviteAfterCreate] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -49,20 +61,30 @@ export const CreateTripModal: React.FC = () => {
       setMapTheme(editingTrip.mapTheme);
       setStatus(editingTrip.status);
       setSelectedMemberIds(editingTrip.memberIds);
+      setInviteAfterCreate(false);
     } else {
       setTitle('');
       setSubtitle('');
       setRegion('');
       setStartDate('2027-01-15');
       setEndDate('2027-01-18');
-      setCurrency('USD');
-      setBudget('2400');
+      setCurrency(preferredCurrency);
+      setBudget(String(convertCurrency(2400, 'USD', preferredCurrency)));
       setMapTheme('coastal');
       setStatus('planning');
       setSelectedMemberIds(members.map((m) => m.id));
+      setInviteAfterCreate(isCloudMode && members.length <= 1);
     }
     setError('');
-  }, [createTripModalOpen, editingTrip, members]);
+  }, [createTripModalOpen, editingTrip, members, preferredCurrency, isCloudMode]);
+
+  const handleCurrencyChange = (nextCurrency: CurrencyCode) => {
+    const parsed = parseFloat(budget);
+    if (Number.isFinite(parsed) && parsed > 0 && nextCurrency !== currency) {
+      setBudget(String(convertCurrency(parsed, currency, nextCurrency)));
+    }
+    setCurrency(nextCurrency);
+  };
 
   const toggleMember = (id: string) => {
     setSelectedMemberIds((prev) => {
@@ -137,7 +159,7 @@ export const CreateTripModal: React.FC = () => {
       ],
     };
 
-    addTrip(newTrip);
+    addTrip(newTrip, { openInviteModal: inviteAfterCreate });
     closeTripModal();
   };
 
@@ -321,7 +343,7 @@ export const CreateTripModal: React.FC = () => {
             <select
               id="trip-curr"
               value={currency}
-              onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+              onChange={(e) => handleCurrencyChange(e.target.value as CurrencyCode)}
               className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
             >
               {Object.entries(CURRENCY_META).map(([code, meta]) => (
@@ -336,23 +358,46 @@ export const CreateTripModal: React.FC = () => {
               htmlFor="trip-budget"
               className="block text-xs font-semibold text-[#334155] mb-1.5"
             >
-              Group Budget
+              Group Budget ({getCurrencySymbol(currency).trim()})
             </label>
             <input
               id="trip-budget"
               type="number"
-              min="50"
+              min={getCurrencyDecimals(currency) === 0 ? '1' : '0.01'}
+              step={getCurrencyDecimals(currency) === 0 ? '1' : 'any'}
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
               className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
             />
           </div>
         </div>
+        {isEditing && editingTrip && currency !== editingTrip.baseCurrency && (
+          <div className="rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] px-3 py-2 text-[11px] text-[#3730A3]">
+            Changing base currency from <strong>{editingTrip.baseCurrency}</strong> to{' '}
+            <strong>{currency}</strong> converts the budget and trip summaries while
+            preserving every expense&apos;s original currency and amount.
+          </div>
+        )}
 
         <div>
-          <span className="block text-xs font-semibold text-[#334155] mb-2">
-            Travel Companions
-          </span>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="block text-xs font-semibold text-[#334155]">
+              Travel Companions
+            </span>
+            {isEditing && editingTrip && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeTripModal();
+                  openInviteModal(editingTrip.id);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#3B5BDB] hover:underline cursor-pointer"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Invite / Add Friends
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-2">
             {members.map((m) => {
               const checked = selectedMemberIds.includes(m.id);
@@ -373,6 +418,19 @@ export const CreateTripModal: React.FC = () => {
               );
             })}
           </div>
+          {!isEditing && (
+            <label className="mt-2.5 flex items-center gap-2 text-xs text-[#475569] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={inviteAfterCreate}
+                onChange={(e) => setInviteAfterCreate(e.target.checked)}
+                className="h-4 w-4 rounded border-[#CBD5E1] text-[#3B5BDB] focus:ring-[#3B5BDB]"
+              />
+              <span>
+                Open <strong>Invite Friends</strong> link &amp; share dialog right after creating this trip
+              </span>
+            </label>
+          )}
         </div>
 
         {error && (

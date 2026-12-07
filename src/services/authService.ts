@@ -40,6 +40,58 @@ function computeAvatarMeta(name: string, seed: string): {
   return { shortName, avatarText, avatarColor };
 }
 
+export interface EmailConfirmationResult {
+  verified: boolean;
+  user: User | null;
+  session: Session | null;
+  profile: Member | null;
+  nextPath: string;
+  message: string;
+  error?: string;
+}
+
+export function sanitizeNextPath(raw: string | null | undefined): string {
+  if (!raw) return '/';
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/auth/callback')
+  ) {
+    return '/';
+  }
+  return trimmed;
+}
+
+export function hasAuthCallbackParams(search: string, hash: string): boolean {
+  const sp = new URLSearchParams(search);
+  const hp = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+  return (
+    sp.has('code') ||
+    sp.has('token_hash') ||
+    sp.has('error') ||
+    sp.has('error_description') ||
+    hp.has('access_token') ||
+    hp.has('error') ||
+    hp.has('error_description')
+  );
+}
+
+function buildSafeEmailRedirectUrl(redirectPath?: string): string | undefined {
+  if (typeof window === 'undefined' || !window.location?.origin) {
+    return undefined;
+  }
+  const origin =
+    window.location.hostname === '127.0.0.1' && window.location.port === '5173'
+      ? 'http://localhost:5173'
+      : window.location.origin;
+  const safePath = sanitizeNextPath(redirectPath);
+  if (safePath !== '/') {
+    return `${origin}/auth/callback?next=${encodeURIComponent(safePath)}`;
+  }
+  return `${origin}/auth/callback`;
+}
+
 export async function ensureProfileForUser(user: User): Promise<Member | null> {
   const supabase = getSupabaseClient();
   if (!supabase) return null;
@@ -50,7 +102,11 @@ export async function ensureProfileForUser(user: User): Promise<Member | null> {
     .eq('id', user.id)
     .maybeSingle();
 
-  if (existing && !fetchErr) {
+  if (fetchErr) {
+    throw new Error(fetchErr.message || 'Failed to verify user profile.');
+  }
+
+  if (existing) {
     return mapProfileToMember(existing as DbProfileRow);
   }
 
@@ -77,15 +133,9 @@ export async function ensureProfileForUser(user: User): Promise<Member | null> {
     .single();
 
   if (insertErr || !inserted) {
-    return {
-      id: user.id,
-      name: displayName,
-      shortName: meta.shortName,
-      email: user.email ?? '',
-      avatarColor: meta.avatarColor,
-      avatarText: meta.avatarText,
-      role: 'Member',
-    };
+    throw new Error(
+      insertErr?.message ?? 'Failed to initialize user profile in database.'
+    );
   }
 
   return mapProfileToMember(inserted as DbProfileRow);
@@ -94,7 +144,8 @@ export async function ensureProfileForUser(user: User): Promise<Member | null> {
 export async function signUpWithEmail(
   name: string,
   email: string,
-  password: string
+  password: string,
+  redirectPath?: string
 ): Promise<AuthResult> {
   const supabase = getSupabaseClient();
   if (!supabase) {
@@ -106,10 +157,13 @@ export async function signUpWithEmail(
     };
   }
 
+  const emailRedirectTo = buildSafeEmailRedirectUrl(redirectPath);
+
   const { data, error } = await supabase.auth.signUp({
     email: email.trim(),
     password,
     options: {
+      ...(emailRedirectTo ? { emailRedirectTo } : {}),
       data: {
         name: name.trim(),
       },
@@ -129,8 +183,20 @@ export async function signUpWithEmail(
   const session = data.session ?? null;
 
   if (user && session) {
-    const profile = await ensureProfileForUser(user);
-    return { user, session, profile, requiresEmailConfirmation: false };
+    try {
+      const profile = await ensureProfileForUser(user);
+      return { user, session, profile, requiresEmailConfirmation: false };
+    } catch (err) {
+      return {
+        user,
+        session,
+        profile: null,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Account created, but profile setup failed.',
+      };
+    }
   }
 
   return {
@@ -171,8 +237,192 @@ export async function signInWithEmail(
 
   const user = data.user ?? null;
   const session = data.session ?? null;
-  const profile = user ? await ensureProfileForUser(user) : null;
-  return { user, session, profile };
+  if (!user) {
+    return { user: null, session, profile: null };
+  }
+
+  try {
+    const profile = await ensureProfileForUser(user);
+    return { user, session, profile };
+  } catch (err) {
+    return {
+      user,
+      session,
+      profile: null,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Signed in, but failed to load or create user profile.',
+    };
+  }
+}
+
+export async function verifyEmailConfirmationCallback(
+  search: string,
+  hash: string
+): Promise<EmailConfirmationResult> {
+  const searchParams = new URLSearchParams(search);
+  const hashParams = new URLSearchParams(
+    hash.startsWith('#') ? hash.slice(1) : hash
+  );
+  const nextPath = sanitizeNextPath(
+    searchParams.get('next') ?? searchParams.get('redirect')
+  );
+
+  const rawError =
+    searchParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    searchParams.get('error') ||
+    hashParams.get('error') ||
+    searchParams.get('error_code') ||
+    hashParams.get('error_code');
+
+  if (rawError) {
+    return {
+      verified: false,
+      user: null,
+      session: null,
+      profile: null,
+      nextPath,
+      message: 'Email confirmation failed.',
+      error: rawError.replace(/\+/g, ' '),
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return {
+      verified: false,
+      user: null,
+      session: null,
+      profile: null,
+      nextPath,
+      message: 'Supabase is not configured in this environment.',
+      error: 'Supabase is not configured in this environment.',
+    };
+  }
+
+  const code = searchParams.get('code');
+  const tokenHash = searchParams.get('token_hash');
+  const otpType = searchParams.get('type');
+  const hasCallbackTokens = Boolean(
+    code || tokenHash || hashParams.has('access_token')
+  );
+
+  const { data: sessionData, error: sessionErr } =
+    await supabase.auth.getSession();
+  if (sessionErr) {
+    return {
+      verified: false,
+      user: null,
+      session: null,
+      profile: null,
+      nextPath,
+      message: 'Email confirmation failed.',
+      error: sessionErr.message,
+    };
+  }
+
+  let session = sessionData.session ?? null;
+
+  if (!session && code && typeof supabase.auth.exchangeCodeForSession === 'function') {
+    const { data: exchanged, error: exchErr } =
+      await supabase.auth.exchangeCodeForSession(code);
+    if (exchErr) {
+      return {
+        verified: false,
+        user: null,
+        session: null,
+        profile: null,
+        nextPath,
+        message: 'Email confirmation failed.',
+        error: exchErr.message,
+      };
+    }
+    session = exchanged.session ?? null;
+  }
+
+  if (
+    !session &&
+    tokenHash &&
+    (otpType === 'signup' || otpType === 'email' || otpType === 'magiclink') &&
+    typeof supabase.auth.verifyOtp === 'function'
+  ) {
+    const { data: otpData, error: otpErr } = await supabase.auth.verifyOtp({
+      token_hash: tokenHash,
+      type: otpType,
+    });
+    if (otpErr) {
+      return {
+        verified: false,
+        user: null,
+        session: null,
+        profile: null,
+        nextPath,
+        message: 'Email confirmation failed.',
+        error: otpErr.message,
+      };
+    }
+    session = otpData.session ?? null;
+  }
+
+  if (!session?.user) {
+    return {
+      verified: false,
+      user: null,
+      session: null,
+      profile: null,
+      nextPath,
+      message: 'Email confirmation could not be verified.',
+      error: hasCallbackTokens
+        ? 'The confirmation link did not produce a valid authenticated session. It may have expired or already been used.'
+        : 'No valid confirmation session was found. Opening this page alone does not authenticate your account—please use the full link from your email or sign in.',
+    };
+  }
+
+  let verifiedUser: User = session.user;
+  if (typeof supabase.auth.getUser === 'function') {
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (userErr || !userData?.user) {
+      return {
+        verified: false,
+        user: null,
+        session: null,
+        profile: null,
+        nextPath,
+        message: 'Email confirmation could not be verified.',
+        error:
+          userErr?.message ??
+          'Unable to verify the returned session with Supabase Auth.',
+      };
+    }
+    verifiedUser = userData.user;
+  }
+
+  try {
+    const profile = await ensureProfileForUser(verifiedUser);
+    return {
+      verified: true,
+      user: verifiedUser,
+      session,
+      profile,
+      nextPath,
+      message: 'Email confirmed! Your account is verified and signed in.',
+    };
+  } catch (err) {
+    return {
+      verified: false,
+      user: verifiedUser,
+      session,
+      profile: null,
+      nextPath,
+      message: 'Email confirmed, but profile initialization failed.',
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to load or initialize user profile.',
+    };
+  }
 }
 
 export async function signOutUser(): Promise<{ error?: string }> {
@@ -180,6 +430,29 @@ export async function signOutUser(): Promise<{ error?: string }> {
   if (!supabase) return {};
   const { error } = await supabase.auth.signOut();
   return error ? { error: error.message } : {};
+}
+
+export async function fetchProfilePreferences(
+  userId: string
+): Promise<{ preferredCurrency: CurrencyCode; language: string } | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('preferred_currency, language')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  const row = data as {
+    preferred_currency?: CurrencyCode;
+    language?: string;
+  };
+  return {
+    preferredCurrency: row.preferred_currency ?? 'USD',
+    language: row.language ?? 'en',
+  };
 }
 
 export async function updateProfilePreferences(

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Calendar, Compass, Link2, MapPin, Plus, Search } from 'lucide-react';
+import { BookOpen, Calendar, Compass, Link2, MapPin, Plus, Search, UserPlus } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TripStatus } from '../types';
 import {
@@ -13,21 +13,42 @@ import { AvatarStack } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { EmptyState } from '../components/ui/EmptyState';
+import { EmptyState, WorkspaceErrorState } from '../components/ui/EmptyState';
+import { TripsPageSkeleton } from '../components/ui/Skeleton';
 
 export const TripsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     trips,
     openTripWorkspace,
+    openInviteModal,
     members,
     expenses,
+    dataLoading,
+    isSyncing,
+    workspaceError,
+    refreshWorkspace,
     setCreateTripModalOpen,
     setActiveNav,
   } = useApp();
 
   const [statusFilter, setStatusFilter] = useState<TripStatus | 'all'>('all');
   const [search, setSearch] = useState('');
+
+  if ((dataLoading || isSyncing) && trips.length === 0) {
+    return <TripsPageSkeleton />;
+  }
+
+  if (workspaceError && trips.length === 0) {
+    return (
+      <WorkspaceErrorState
+        title="Unable to load your trips"
+        message={workspaceError}
+        onRetry={() => void refreshWorkspace()}
+        retrying={dataLoading}
+      />
+    );
+  }
 
   const filtered = trips.filter((t) => {
     const matchesStatus =
@@ -196,7 +217,20 @@ export const TripsPage: React.FC = () => {
                   </div>
 
                   <div className="pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-2">
-                    <AvatarStack members={tripMembers} size="xs" />
+                    <div className="flex items-center gap-2">
+                      <AvatarStack members={tripMembers} size="xs" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openInviteModal(trip.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EDF2FF] hover:border-[#C7D2FE] text-[11px] font-semibold text-[#3B5BDB] transition-colors cursor-pointer"
+                      >
+                        <UserPlus className="h-3 w-3" />
+                        Invite
+                      </button>
+                    </div>
                     <div className="text-right">
                       <span className="text-[10px] text-[#64748B] block">
                         Total Spent

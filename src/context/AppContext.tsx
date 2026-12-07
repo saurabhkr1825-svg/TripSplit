@@ -3,8 +3,10 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ActivityItem,
@@ -20,6 +22,7 @@ import {
   TravelMode,
   Trip,
   TripInvite,
+  TripInvitePreview,
   TripMember,
   TripMemberRole,
   TripMemberStatus,
@@ -37,8 +40,11 @@ import {
   convertWithRate,
   formatCurrency,
   getExchangeRate,
+  rebaseExpenseCurrency,
+  rebaseSettlementCurrency,
 } from '../utils/currency';
 import { generateTripDays } from '../utils/dates';
+import { generateSecureInviteCode, getInviteStatus } from '../utils/invites';
 import {
   computeRouteLeg,
   estimateStraightLineRoute,
@@ -50,6 +56,7 @@ import { getSupabaseClient, isSupabaseActive } from '../lib/supabase';
 import {
   AuthResult,
   ensureProfileForUser,
+  fetchProfilePreferences,
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
@@ -69,6 +76,8 @@ import {
   insertLogisticsInDb,
   insertStopInDb,
   logActivityInDb,
+  previewTripInviteFromDb,
+  removeTripMemberFromDb,
   revokeTripInviteInDb,
   updateChecklistInDb,
   updateLogisticsInDb,
@@ -83,7 +92,9 @@ import {
   createSettlementInDb,
   deleteExpenseInDb,
   deleteSettlementInDb,
+  updateExpenseBaseSnapshotInDb,
   updateExpenseInDb,
+  updateSettlementBaseSnapshotInDb,
 } from '../services/expenseRepository';
 import { subscribeToWorkspaceRealtime } from '../services/realtimeService';
 import {
@@ -104,6 +115,7 @@ export type NavSection =
   | 'settings'
   | 'login'
   | 'register'
+  | 'auth-callback'
   | 'join'
   | 'not-found';
 
@@ -120,6 +132,7 @@ function navFromPathname(pathname: string): NavSection {
   if (clean === '/settings') return 'settings';
   if (clean === '/login') return 'login';
   if (clean === '/register') return 'register';
+  if (clean === '/auth/callback') return 'auth-callback';
   if (clean === '/join' || clean.startsWith('/join/')) return 'join';
   return 'not-found';
 }
@@ -176,6 +189,7 @@ interface AppState {
   authLoading: boolean;
   isAuthenticated: boolean;
   dataLoading: boolean;
+  workspaceError: string | null;
   hasPendingLocalMigration: boolean;
   currentUserId: string;
   preferredCurrency: CurrencyCode;
@@ -199,6 +213,7 @@ interface AppState {
   };
   createTripModalOpen: boolean;
   editingTrip: Trip | null;
+  inviteModalTripId: string | null;
   confirmDialog: ConfirmState;
 }
 
@@ -207,8 +222,14 @@ interface AppContextValue extends AppState {
   isCurrentUserTripAdmin: (trip: Trip) => boolean;
   canCurrentUserEditExpense: (trip: Trip, expense: Expense) => boolean;
   signIn: (email: string, password: string) => Promise<AuthResult>;
-  signUp: (name: string, email: string, password: string) => Promise<AuthResult>;
+  signUp: (
+    name: string,
+    email: string,
+    password: string,
+    redirectPath?: string
+  ) => Promise<AuthResult>;
   signOut: () => Promise<void>;
+  completeAuthSession: (user: User) => Promise<void>;
   refreshWorkspace: () => Promise<void>;
   importLocalTrips: () => Promise<MigrationSummary>;
   setActiveNav: (nav: NavSection) => void;
@@ -229,6 +250,8 @@ interface AppContextValue extends AppState {
   setCreateTripModalOpen: (open: boolean) => void;
   openTripModal: (trip?: Trip | null) => void;
   closeTripModal: () => void;
+  openInviteModal: (tripId: string) => void;
+  closeInviteModal: () => void;
   addOrUpdateExpense: (
     expense: Omit<Expense, 'id' | 'createdAt'>,
     editingId?: string
@@ -237,7 +260,7 @@ interface AppContextValue extends AppState {
   addSettlement: (settlement: Omit<Settlement, 'id'>) => void;
   confirmSettlement: (settlementId: string) => void;
   deleteSettlement: (settlementId: string) => void;
-  addTrip: (trip: Trip) => void;
+  addTrip: (trip: Trip, opts?: { openInviteModal?: boolean }) => void;
   updateTrip: (
     tripId: string,
     updates: Partial<
@@ -265,6 +288,7 @@ interface AppContextValue extends AppState {
     opts?: { role?: TripMemberRole; expiresInDays?: number; maxUses?: number | null }
   ) => Promise<TripInvite>;
   revokeTripInvite: (inviteId: string) => Promise<void>;
+  previewTripInvite: (code: string) => Promise<TripInvitePreview | null>;
   joinTripByCode: (code: string) => Promise<string>;
   updateTripMemberRole: (
     tripId: string,
@@ -276,6 +300,7 @@ interface AppContextValue extends AppState {
     memberId: string,
     status: TripMemberStatus
   ) => Promise<void>;
+  removeTripMember: (tripId: string, memberId: string) => Promise<void>;
   addItineraryStop: (
     tripId: string,
     stop: Omit<ItineraryStop, 'id' | 'order'>
@@ -386,11 +411,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [authLoading, setAuthLoading] = useState<boolean>(isCloudMode);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [hasPendingLocalMigration, setHasPendingLocalMigration] =
     useState<boolean>(false);
 
   const [currentUserId, setCurrentUserId] = useState<string>(
-    persisted.currentUserId ?? 'm1'
+    isCloudMode ? '' : persisted.currentUserId ?? 'm1'
   );
   const [preferredCurrency, setPreferredCurrencyState] =
     useState<CurrencyCode>(persisted.preferredCurrency ?? 'USD');
@@ -429,6 +455,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   >({ open: false, editingExpense: null });
   const [createTripModalOpen, setCreateTripModalOpenState] = useState(false);
   const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
+  const [inviteModalTripId, setInviteModalTripId] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmState>({
     open: false,
     title: '',
@@ -455,6 +482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const loadCloudWorkspace = useCallback(
     async (userId: string) => {
       setDataLoading(true);
+      setWorkspaceError(null);
       try {
         const data = await fetchWorkspaceData(userId);
         setMembers(data.members);
@@ -473,11 +501,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ) ?? [];
         setHasPendingLocalMigration(unmigrated.length > 0);
       } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to load your workspace. Please try refreshing.';
+        setWorkspaceError(message);
         pushToast({
           type: 'error',
           title: 'Failed to load cloud workspace',
-          description:
-            err instanceof Error ? err.message : 'Please try refreshing.',
+          description: message,
         });
       } finally {
         setDataLoading(false);
@@ -486,7 +518,106 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [pushToast]
   );
 
-  // Supabase Auth session restoration & Realtime subscription
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const inFlightHydrationRef = useRef<{
+    userId: string | null;
+    promise: Promise<void>;
+  } | null>(null);
+  const unsubscribeRealtimeRef = useRef<(() => void) | null>(null);
+
+  const hydrateUserSession = useCallback(
+    async (user: User | null): Promise<void> => {
+      if (!user) {
+        if (unsubscribeRealtimeRef.current) {
+          unsubscribeRealtimeRef.current();
+          unsubscribeRealtimeRef.current = null;
+        }
+        hydratedUserIdRef.current = null;
+        inFlightHydrationRef.current = null;
+        setAuthUserId(null);
+        setCurrentUserId('');
+        setMembers([]);
+        setTrips([]);
+        setExpenses([]);
+        setSettlements([]);
+        setInvites([]);
+        setActivities([]);
+        setInviteModalTripId(null);
+        setWorkspaceError(null);
+        setHasPendingLocalMigration(false);
+        setAuthLoading(false);
+        return;
+      }
+
+      if (inFlightHydrationRef.current?.userId === user.id) {
+        await inFlightHydrationRef.current.promise;
+        return;
+      }
+
+      if (hydratedUserIdRef.current === user.id) {
+        setAuthLoading(false);
+        return;
+      }
+
+      if (unsubscribeRealtimeRef.current) {
+        unsubscribeRealtimeRef.current();
+        unsubscribeRealtimeRef.current = null;
+      }
+
+      hydratedUserIdRef.current = user.id;
+
+      const task = (async () => {
+        try {
+          await ensureProfileForUser(user);
+          const prefs = await fetchProfilePreferences(user.id);
+          if (prefs) {
+            setPreferredCurrencyState(prefs.preferredCurrency);
+            setLanguageState(prefs.language);
+          }
+          setAuthUserId(user.id);
+          setCurrentUserId(user.id);
+          await loadCloudWorkspace(user.id);
+
+          if (hydratedUserIdRef.current === user.id) {
+            unsubscribeRealtimeRef.current = subscribeToWorkspaceRealtime(
+              user.id,
+              () => {
+                void loadCloudWorkspace(user.id);
+              }
+            );
+          }
+        } catch (err) {
+          hydratedUserIdRef.current = null;
+          setAuthUserId(null);
+          setCurrentUserId('');
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Unable to initialize your profile.';
+          setWorkspaceError(message);
+          pushToast({
+            type: 'error',
+            title: 'Profile initialization failed',
+            description: message,
+          });
+        } finally {
+          setAuthLoading(false);
+        }
+      })();
+
+      inFlightHydrationRef.current = { userId: user.id, promise: task };
+      try {
+        await task;
+      } finally {
+        if (inFlightHydrationRef.current?.promise === task) {
+          inFlightHydrationRef.current = null;
+        }
+      }
+    },
+    [loadCloudWorkspace, pushToast]
+  );
+
+  // Supabase Auth session restoration & Realtime subscription (single deduplicated lifecycle)
   useEffect(() => {
     if (!isCloudMode) {
       setAuthLoading(false);
@@ -500,65 +631,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     let active = true;
-    let unsubscribeRealtime: (() => void) | null = null;
-
-    const hydrateUserSession = async (userId: string | null) => {
-      if (!active) return;
-      if (unsubscribeRealtime) {
-        unsubscribeRealtime();
-        unsubscribeRealtime = null;
-      }
-
-      if (!userId) {
-        setAuthUserId(null);
-        setMembers([]);
-        setTrips([]);
-        setExpenses([]);
-        setSettlements([]);
-        setInvites([]);
-        setActivities([]);
-        setHasPendingLocalMigration(false);
-        setAuthLoading(false);
-        return;
-      }
-
-      setAuthUserId(userId);
-      setCurrentUserId(userId);
-      await loadCloudWorkspace(userId);
-      if (!active) return;
-      setAuthLoading(false);
-
-      unsubscribeRealtime = subscribeToWorkspaceRealtime(userId, () => {
-        void loadCloudWorkspace(userId);
-      });
-    };
-
-    void supabase.auth.getSession().then(async ({ data }) => {
-      if (!active) return;
-      const user = data.session?.user ?? null;
-      if (user) {
-        await ensureProfileForUser(user);
-      }
-      await hydrateUserSession(user?.id ?? null);
-    });
+    let handledInitial = false;
 
     const { data: authSub } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
+      async (event, session) => {
         if (!active) return;
-        const user = session?.user ?? null;
-        if (user) {
-          await ensureProfileForUser(user);
+        handledInitial = true;
+
+        if (event === 'TOKEN_REFRESHED') {
+          return;
         }
-        await hydrateUserSession(user?.id ?? null);
+
+        if (event === 'SIGNED_OUT' || !session?.user) {
+          await hydrateUserSession(null);
+          return;
+        }
+
+        await hydrateUserSession(session.user);
       }
     );
+
+    // Fallback for test mocks or adapters that do not emit INITIAL_SESSION automatically
+    void supabase.auth.getSession().then(async ({ data }) => {
+      if (!active || handledInitial) return;
+      handledInitial = true;
+      await hydrateUserSession(data.session?.user ?? null);
+    });
 
     return () => {
       active = false;
       authSub.subscription.unsubscribe();
-      if (unsubscribeRealtime) unsubscribeRealtime();
+      if (unsubscribeRealtimeRef.current) {
+        unsubscribeRealtimeRef.current();
+        unsubscribeRealtimeRef.current = null;
+      }
+      hydratedUserIdRef.current = null;
+      inFlightHydrationRef.current = null;
     };
-  }, [isCloudMode, loadCloudWorkspace]);
+  }, [isCloudMode, hydrateUserSession]);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -664,10 +774,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const signIn = async (email: string, password: string): Promise<AuthResult> => {
     const res = await signInWithEmail(email, password);
-    if (!res.error && res.user) {
-      setAuthUserId(res.user.id);
-      setCurrentUserId(res.user.id);
-      await loadCloudWorkspace(res.user.id);
+    if (!res.error && res.user && res.session) {
+      await hydrateUserSession(res.user);
     }
     return res;
   };
@@ -675,26 +783,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const signUp = async (
     name: string,
     email: string,
-    password: string
+    password: string,
+    redirectPath?: string
   ): Promise<AuthResult> => {
-    const res = await signUpWithEmail(name, email, password);
+    const res = await signUpWithEmail(name, email, password, redirectPath);
     if (!res.error && res.user && res.session) {
-      setAuthUserId(res.user.id);
-      setCurrentUserId(res.user.id);
-      await loadCloudWorkspace(res.user.id);
+      await hydrateUserSession(res.user);
     }
     return res;
   };
 
   const signOut = async (): Promise<void> => {
-    await signOutUser();
-    setAuthUserId(null);
-    setTrips([]);
-    setExpenses([]);
-    setSettlements([]);
-    setInvites([]);
-    setMembers([]);
-    setActivities([]);
+    const res = await signOutUser();
+    if (res.error) {
+      pushToast({
+        type: 'error',
+        title: 'Sign out failed',
+        description: res.error,
+      });
+      return;
+    }
+    await hydrateUserSession(null);
     navigate('/login');
     pushToast({
       type: 'info',
@@ -734,8 +843,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const setActiveNav = (nav: NavSection) => {
     const targetPath = pathnameFromNav(nav);
+    const preserveAuthSearch =
+      (nav === 'login' || nav === 'register') &&
+      (location.pathname === '/login' || location.pathname === '/register')
+        ? location.search
+        : '';
     if (location.pathname !== targetPath) {
-      navigate(targetPath);
+      navigate(`${targetPath}${preserveAuthSearch}`);
     }
   };
 
@@ -1218,7 +1332,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
-  const addTrip = (trip: Trip) => {
+  const addTrip = (trip: Trip, opts?: { openInviteModal?: boolean }) => {
     if (isCloudMode && authUserId) {
       void createTripInDb(trip)
         .then(async (newId) => {
@@ -1238,6 +1352,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             description: `${trip.title} is ready for itinerary planning.`,
           });
           openTripWorkspace(newId);
+          if (opts?.openInviteModal) {
+            setInviteModalTripId(newId);
+          }
         })
         .catch((err) => {
           pushToast({
@@ -1271,6 +1388,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       description: `${hydrated.title} is ready for itinerary planning.`,
     });
     openTripWorkspace(hydrated.id);
+    if (opts?.openInviteModal) {
+      setInviteModalTripId(hydrated.id);
+    }
   };
 
   const updateTrip: AppContextValue['updateTrip'] = (tripId, updates) => {
@@ -1295,14 +1415,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const nextBaseCurrency = updates.baseCurrency ?? existing.baseCurrency;
     const baseCurrencyChanged = nextBaseCurrency !== existing.baseCurrency;
+    const resolvedBudget =
+      updates.budget !== undefined
+        ? updates.budget
+        : baseCurrencyChanged
+        ? convertCurrency(
+            existing.budget,
+            existing.baseCurrency,
+            nextBaseCurrency
+          )
+        : existing.budget;
+
+    const rebasedExpenses = baseCurrencyChanged
+      ? expenses
+          .filter((e) => e.tripId === tripId)
+          .map((e) =>
+            rebaseExpenseCurrency(e, existing.baseCurrency, nextBaseCurrency)
+          )
+      : [];
+    const rebasedSettlements = baseCurrencyChanged
+      ? settlements
+          .filter((s) => s.tripId === tripId)
+          .map((s) =>
+            rebaseSettlementCurrency(s, existing.baseCurrency, nextBaseCurrency)
+          )
+      : [];
 
     if (isCloudMode && authUserId) {
       void updateTripInDb(tripId, {
         ...updates,
         baseCurrency: nextBaseCurrency,
+        budget: resolvedBudget,
         days: nextDays,
       })
         .then(async () => {
+          if (baseCurrencyChanged) {
+            await Promise.all([
+              ...rebasedExpenses.map((e) =>
+                updateExpenseBaseSnapshotInDb(e.id, {
+                  baseCurrency: nextBaseCurrency,
+                  exchangeRateToBase: e.exchangeRateToBase ?? 1,
+                  amountInBase: e.amountInBase,
+                })
+              ),
+              ...rebasedSettlements.map((s) =>
+                updateSettlementBaseSnapshotInDb(s.id, {
+                  baseCurrency: nextBaseCurrency,
+                  exchangeRateToBase: s.exchangeRateToBase ?? 1,
+                  amountInBase: s.amountInBase ?? s.amount,
+                })
+              ),
+            ]);
+          }
           await logActivityInDb(
             tripId,
             authUserId,
@@ -1332,6 +1496,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ? {
               ...t,
               ...updates,
+              baseCurrency: nextBaseCurrency,
+              budget: resolvedBudget,
               days: nextDays,
               stops: nextStops,
             }
@@ -1340,20 +1506,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     );
 
     if (baseCurrencyChanged) {
+      const rebasedExpById = new Map(rebasedExpenses.map((e) => [e.id, e]));
+      const rebasedSetById = new Map(rebasedSettlements.map((s) => [s.id, s]));
       setExpenses((prev) =>
-        prev.map((e) => {
-          if (e.tripId !== tripId) return e;
-          const rate =
-            e.currency === nextBaseCurrency
-              ? 1
-              : getExchangeRate(e.currency, nextBaseCurrency);
-          return {
-            ...e,
-            baseCurrency: nextBaseCurrency,
-            exchangeRateToBase: rate,
-            amountInBase: convertCurrency(e.amount, e.currency, nextBaseCurrency),
-          };
-        })
+        prev.map((e) => rebasedExpById.get(e.id) ?? e)
+      );
+      setSettlements((prev) =>
+        prev.map((s) => rebasedSetById.get(s.id) ?? s)
       );
     }
 
@@ -1487,6 +1646,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     tripId,
     opts = {}
   ) => {
+    const trip = trips.find((t) => t.id === tripId);
+    if (trip && !isCurrentUserTripAdmin(trip)) {
+      throw new Error('Only trip admins can generate invitation links');
+    }
+
     if (isCloudMode && authUserId) {
       const created = await createTripInviteInDb(tripId, authUserId, opts);
       setInvites((prev) => [created, ...prev]);
@@ -1498,11 +1662,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       return created;
     }
 
-    const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const code = generateSecureInviteCode(8);
     const created: TripInvite = {
       id: `inv-${Date.now()}`,
       tripId,
-      code: `TS-${rand}`,
+      code,
       role: opts.role ?? 'member',
       createdBy: currentUserId,
       expiresAt: new Date(
@@ -1523,6 +1687,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const revokeTripInvite = async (inviteId: string): Promise<void> => {
+    const targetInvite = invites.find((i) => i.id === inviteId);
+    if (targetInvite) {
+      const trip = trips.find((t) => t.id === targetInvite.tripId);
+      if (trip && !isCurrentUserTripAdmin(trip)) {
+        throw new Error('Only trip admins can revoke invitations');
+      }
+    }
     if (isCloudMode) {
       await revokeTripInviteInDb(inviteId);
     }
@@ -1539,14 +1710,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
+  const previewTripInvite = async (
+    code: string
+  ): Promise<TripInvitePreview | null> => {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) {
+      return {
+        valid: false,
+        status: 'invalid',
+        alreadyMember: false,
+        errorReason: 'Enter an invite code to validate your invitation.',
+      };
+    }
+
+    if (isCloudMode && authUserId) {
+      return previewTripInviteFromDb(normalized);
+    }
+
+    const found = invites.find((i) => i.code.toUpperCase() === normalized);
+    if (!found) {
+      return {
+        valid: false,
+        status: 'invalid',
+        alreadyMember: false,
+        errorReason:
+          'Invalid invite code. Verify the code with your trip organizer.',
+      };
+    }
+
+    const trip = trips.find((t) => t.id === found.tripId);
+    const inviter = members.find((m) => m.id === found.createdBy);
+    const hydrated = trip ? ensureTripMembers(trip) : null;
+    const alreadyMember = Boolean(
+      hydrated?.tripMembers?.some(
+        (tm) => tm.memberId === currentUserId && tm.status === 'active'
+      )
+    );
+
+    const status = getInviteStatus(found);
+    const errorReason =
+      status === 'revoked'
+        ? 'This invite link has been revoked by a trip organizer.'
+        : status === 'expired'
+        ? 'This invite link has expired.'
+        : status === 'exhausted'
+        ? 'This invite link has reached its usage limit.'
+        : undefined;
+
+    return {
+      valid: status === 'active',
+      status,
+      tripId: trip?.id,
+      tripTitle: trip?.title,
+      tripRegion: trip?.region,
+      tripStartDate: trip?.startDate,
+      tripEndDate: trip?.endDate,
+      tripBaseCurrency: trip?.baseCurrency,
+      inviterName: inviter?.name ?? 'Trip organizer',
+      role: found.role,
+      expiresAt: found.expiresAt,
+      maxUses: found.maxUses ?? null,
+      useCount: found.useCount,
+      alreadyMember,
+      errorReason,
+    };
+  };
+
   const joinTripByCode = async (code: string): Promise<string> => {
     if (isCloudMode && authUserId) {
       const tripId = await acceptTripInviteInDb(code);
+      const alreadyActive = trips.some(
+        (t) =>
+          t.id === tripId &&
+          ensureTripMembers(t).tripMembers?.some(
+            (tm) => tm.memberId === authUserId && tm.status === 'active'
+          )
+      );
       await loadCloudWorkspace(authUserId);
       pushToast({
-        type: 'success',
-        title: 'Joined trip!',
-        description: 'Welcome to the collaborative workspace.',
+        type: alreadyActive ? 'info' : 'success',
+        title: alreadyActive ? 'Already a trip member' : 'Joined trip!',
+        description: alreadyActive
+          ? 'Opening your existing collaborative workspace.'
+          : 'Welcome to the collaborative workspace.',
       });
       return tripId;
     }
@@ -1565,6 +1811,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     if (found.maxUses && found.useCount >= found.maxUses) {
       throw new Error('This invite link has reached its usage limit');
+    }
+
+    const targetTrip = trips.find((t) => t.id === found.tripId);
+    const alreadyActive = targetTrip
+      ? ensureTripMembers(targetTrip).tripMembers?.some(
+          (tm) => tm.memberId === currentUserId && tm.status === 'active'
+        )
+      : false;
+
+    if (alreadyActive) {
+      pushToast({
+        type: 'info',
+        title: 'Already a trip member',
+        description: 'Opening your collaborative workspace.',
+      });
+      return found.tripId;
     }
 
     const nowIso = new Date().toISOString();
@@ -1666,6 +1928,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         status === 'active'
           ? 'Member can participate in new shared expenses.'
           : 'Excluded from new splits while preserving historical balances.',
+    });
+  };
+
+  const removeTripMember = async (
+    tripId: string,
+    memberId: string
+  ): Promise<void> => {
+    const targetTrip = trips.find((t) => t.id === tripId);
+    if (!targetTrip) return;
+    if (!isCurrentUserTripAdmin(targetTrip)) {
+      throw new Error('Only trip admins can remove members');
+    }
+    if (targetTrip.createdBy === memberId) {
+      throw new Error('Trip creator cannot be removed');
+    }
+
+    if (isCloudMode) {
+      await removeTripMemberFromDb(tripId, memberId);
+    }
+
+    setTrips((prev) =>
+      prev.map((t) => {
+        if (t.id !== tripId) return t;
+        const hydrated = ensureTripMembers(t);
+        return {
+          ...hydrated,
+          memberIds: hydrated.memberIds.filter((id) => id !== memberId),
+          tripMembers: (hydrated.tripMembers ?? []).filter(
+            (tm) => tm.memberId !== memberId
+          ),
+        };
+      })
+    );
+    pushToast({
+      type: 'info',
+      title: 'Member removed from trip',
+      description:
+        'Historical expense records remain preserved for audit consistency.',
     });
   };
 
@@ -2377,6 +2677,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         authLoading,
         isAuthenticated,
         dataLoading,
+        workspaceError,
         hasPendingLocalMigration,
         currentUserId,
         currentUser,
@@ -2396,12 +2697,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         quickExpenseModal,
         createTripModalOpen,
         editingTrip,
+        inviteModalTripId,
         confirmDialog,
         isCurrentUserTripAdmin,
         canCurrentUserEditExpense,
         signIn,
         signUp,
         signOut,
+        completeAuthSession: hydrateUserSession,
         refreshWorkspace,
         importLocalTrips,
         setActiveNav,
@@ -2415,6 +2718,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setCreateTripModalOpen,
         openTripModal,
         closeTripModal,
+        openInviteModal: (tripId: string) => setInviteModalTripId(tripId),
+        closeInviteModal: () => setInviteModalTripId(null),
         addOrUpdateExpense,
         deleteExpense,
         addSettlement,
@@ -2427,9 +2732,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         loadTripInvites,
         createTripInvite,
         revokeTripInvite,
+        previewTripInvite,
         joinTripByCode,
         updateTripMemberRole,
         updateTripMemberStatus,
+        removeTripMember,
         addItineraryStop,
         updateItineraryStop,
         deleteItineraryStop,

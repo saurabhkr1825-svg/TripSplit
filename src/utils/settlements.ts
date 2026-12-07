@@ -454,16 +454,26 @@ export function isMemberEligibleForExpense(
 }
 
 /**
- * Returns eligible participant IDs for an expense on `expenseDate` based on trip membership
- * join/leave timestamps (falling back to `trip.memberIds` for legacy data without `tripMembers`).
+ * Returns eligible participant IDs for an expense on `expenseDate`.
+ * - For ordinary expenses (`isFixedCost = false`), applies join/leave date eligibility.
+ * - For fixed trip costs (`isFixedCost = true`), includes all active trip members by
+ *   default regardless of arrival or departure dates.
  */
 export function getEligibleParticipantIds(
   trip: Pick<Trip, 'memberIds' | 'tripMembers'> | undefined,
-  expenseDate: string
+  expenseDate: string,
+  isFixedCost = false
 ): string[] {
   if (!trip) return [];
   if (!trip.tripMembers || trip.tripMembers.length === 0) {
     return trip.memberIds;
+  }
+
+  if (isFixedCost) {
+    const activeIds = trip.tripMembers
+      .filter((tm) => tm.status === 'active')
+      .map((tm) => tm.memberId);
+    return activeIds.length > 0 ? activeIds : trip.memberIds;
   }
 
   const eligible = trip.tripMembers

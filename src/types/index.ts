@@ -42,6 +42,13 @@ export interface TripMember {
   leftAt?: string | null; // ISO timestamp or YYYY-MM-DD
 }
 
+export type InviteStatus =
+  | 'active'
+  | 'expired'
+  | 'revoked'
+  | 'exhausted'
+  | 'invalid';
+
 export interface TripInvite {
   id: string;
   tripId: string;
@@ -53,6 +60,24 @@ export interface TripInvite {
   useCount: number;
   revokedAt?: string | null;
   createdAt: string;
+}
+
+export interface TripInvitePreview {
+  valid: boolean;
+  status: InviteStatus;
+  tripId?: string;
+  tripTitle?: string;
+  tripRegion?: string;
+  tripStartDate?: string;
+  tripEndDate?: string;
+  tripBaseCurrency?: CurrencyCode;
+  inviterName?: string;
+  role?: TripMemberRole;
+  expiresAt?: string;
+  maxUses?: number | null;
+  useCount?: number;
+  alreadyMember?: boolean;
+  errorReason?: string;
 }
 
 export interface Member {
@@ -165,6 +190,7 @@ export interface Expense {
   paidById: string;
   splitType: SplitType;
   splits: ExpenseSplit[];
+  isFixedCost?: boolean;
   linkedStopId?: string;
   notes?: string;
   createdBy?: string;

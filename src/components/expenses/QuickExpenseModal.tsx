@@ -55,6 +55,7 @@ export const QuickExpenseModal: React.FC = () => {
   const [category, setCategory] = useState<ExpenseCategory>('Food & Dining');
   const [paidById, setPaidById] = useState(currentUserId);
   const [splitType, setSplitType] = useState<SplitType>('equal');
+  const [isFixedCost, setIsFixedCost] = useState<boolean>(false);
   const [participantIds, setParticipantIds] = useState<string[]>([]);
   const [customValues, setCustomValues] = useState<Record<string, number>>({});
   const [linkedStopId, setLinkedStopId] = useState<string>('');
@@ -85,6 +86,7 @@ export const QuickExpenseModal: React.FC = () => {
       setCategory(editing.category);
       setPaidById(editing.paidById);
       setSplitType(editing.splitType);
+      setIsFixedCost(Boolean(editing.isFixedCost));
       setParticipantIds(editing.splits.map((s) => s.memberId));
       const cv: Record<string, number> = {};
       editing.splits.forEach((s) => {
@@ -114,6 +116,7 @@ export const QuickExpenseModal: React.FC = () => {
           : defaultParticipants[0] ?? tripMembers[0]
       );
       setSplitType('equal');
+      setIsFixedCost(false);
       setParticipantIds(defaultParticipants);
       const tenths = allocateMinorUnits(
         1000,
@@ -148,7 +151,7 @@ export const QuickExpenseModal: React.FC = () => {
     if (nextTrip) {
       setCurrency(nextTrip.baseCurrency);
       setExchangeRateStr('1');
-      const eligibleIds = getEligibleParticipantIds(nextTrip, date);
+      const eligibleIds = getEligibleParticipantIds(nextTrip, date, isFixedCost);
       const nextParticipants =
         eligibleIds.length > 0 ? eligibleIds : nextTrip.memberIds;
       setParticipantIds(nextParticipants);
@@ -161,10 +164,26 @@ export const QuickExpenseModal: React.FC = () => {
 
   const handleDateChange = (nextDate: string) => {
     setDate(nextDate);
-    if (!editing && activeTrip) {
-      const eligibleIds = getEligibleParticipantIds(activeTrip, nextDate);
+    if (!editing && activeTrip && !isFixedCost) {
+      const eligibleIds = getEligibleParticipantIds(activeTrip, nextDate, false);
       if (eligibleIds.length > 0) {
         setParticipantIds(eligibleIds);
+      }
+    }
+  };
+
+  const handleFixedCostToggle = (nextFixed: boolean) => {
+    setIsFixedCost(nextFixed);
+    if (!activeTrip) return;
+    if (nextFixed) {
+      const activeFixedIds = getEligibleParticipantIds(activeTrip, date, true);
+      if (activeFixedIds.length > 0) {
+        setParticipantIds(activeFixedIds);
+      }
+    } else if (!editing) {
+      const dateEligible = getEligibleParticipantIds(activeTrip, date, false);
+      if (dateEligible.length > 0) {
+        setParticipantIds(dateEligible);
       }
     }
   };
@@ -282,6 +301,7 @@ export const QuickExpenseModal: React.FC = () => {
         paidById,
         splitType,
         splits: computedSplits,
+        isFixedCost,
         linkedStopId: linkedStopId || undefined,
         notes: notes.trim() || undefined,
       },
@@ -522,6 +542,25 @@ export const QuickExpenseModal: React.FC = () => {
           </div>
         </div>
 
+        {/* Fixed Trip Cost Toggle */}
+        <label className="flex items-start justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 cursor-pointer hover:border-[#CBD5E1] transition-colors">
+          <div className="space-y-0.5">
+            <span className="block text-xs font-bold text-[#0F172A]">
+              Fixed Trip Cost
+            </span>
+            <span className="block text-[11px] text-[#64748B]">
+              Allocate to all explicitly selected members (offers all active travelers and ignores late-join/early-departure date filters).
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            aria-label="Fixed Trip Cost"
+            checked={isFixedCost}
+            onChange={(e) => handleFixedCostToggle(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#3B5BDB] focus:ring-[#3B5BDB] shrink-0"
+          />
+        </label>
+
         {/* Split Mode & Participants */}
         <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -562,8 +601,17 @@ export const QuickExpenseModal: React.FC = () => {
                 (tm) => tm.memberId === m.id
               );
               const eligible =
-                !membership || isMemberEligibleForExpense(membership, date);
-              const eligibilityTag = !eligible
+                isFixedCost ||
+                !membership ||
+                isMemberEligibleForExpense(membership, date);
+              const eligibilityTag = isFixedCost
+                ? membership?.leftAt && date.slice(0, 10) > membership.leftAt.slice(0, 10)
+                  ? 'Fixed (Departed)'
+                  : membership?.joinedAt &&
+                      date.slice(0, 10) < membership.joinedAt.slice(0, 10)
+                    ? 'Fixed (Late joiner)'
+                    : null
+                : !eligible
                 ? membership?.leftAt && date.slice(0, 10) > membership.leftAt.slice(0, 10)
                   ? 'Departed'
                   : membership?.joinedAt &&

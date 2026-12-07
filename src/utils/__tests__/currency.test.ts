@@ -4,14 +4,19 @@ import {
   convertCurrency,
   convertWithRate,
   formatCurrency,
+  formatMinorUnits,
   fromMinorUnits,
   getCurrencyDecimals,
+  getCurrencySymbol,
   getExchangeRate,
   getExpenseAmountInCurrency,
   getSettlementAmountInCurrency,
+  rebaseExpenseCurrency,
+  rebaseSettlementCurrency,
   toMinorUnits,
 } from '../currency';
-import { CurrencyCode } from '../../types';
+import { CurrencyCode, Expense, Settlement } from '../../types';
+import { calculateMemberBalances } from '../settlements';
 
 describe('currency utilities & minor units', () => {
   it('includes expanded currencies including INR with valid metadata', () => {
@@ -48,14 +53,25 @@ describe('currency utilities & minor units', () => {
     expect(fromMinorUnits(-0, 'USD')).toBe(0);
   });
 
-  it('formats INR and zero-decimal currencies properly', () => {
+  it('formats INR, USD, EUR, GBP, JPY symbols and minor units consistently', () => {
+    expect(getCurrencySymbol('INR')).toBe('₹');
+    expect(getCurrencySymbol('USD')).toBe('$');
+    expect(getCurrencySymbol('EUR')).toBe('€');
+    expect(getCurrencySymbol('GBP')).toBe('£');
+    expect(getCurrencySymbol('JPY')).toBe('¥');
+
     expect(formatCurrency(125000, 'INR')).toBe('₹1,25,000.00');
+    expect(formatCurrency(42.5, 'GBP')).toBe('£42.50');
     expect(formatCurrency(-0.4, 'JPY')).toBe('¥0');
     expect(formatCurrency(45.5, 'USD', { showSign: true })).toBe('+$45.50');
     expect(formatCurrency(-45.5, 'EUR', { showSign: true })).toBe('-€45.50');
+
+    expect(formatMinorUnits(123456, 'INR')).toBe('₹1,234.56');
+    expect(formatMinorUnits(1250, 'JPY')).toBe('¥1,250');
+    expect(formatMinorUnits(1999, 'USD')).toBe('$19.99');
   });
 
-  it('converts currencies including INR via USD pivot in target minor units', () => {
+  it('converts currencies including explicit FX rates via USD pivot in target minor units', () => {
     const inrToUsd = convertCurrency(1000, 'INR', 'USD');
     expect(inrToUsd).toBe(11.9);
 
@@ -64,6 +80,7 @@ describe('currency utilities & minor units', () => {
     expect(usdToJpy).toBe(Math.round(10 / CURRENCY_META.JPY.rateToUSD));
 
     expect(convertCurrency(100, 'INR', 'INR')).toBe(100);
+    expect(convertCurrency(100, 'USD', 'INR', 85.25)).toBe(8525);
     expect(convertWithRate(100, 84.25, 'INR')).toBe(8425);
   });
 
@@ -107,5 +124,75 @@ describe('currency utilities & minor units', () => {
     expect(getSettlementAmountInCurrency(settlement, 'USD')).toBe(50);
 
     expect(getExchangeRate('USD', 'USD')).toBe(1);
+  });
+
+  it('rebases trip base currency safely without overwriting original expense currency or splits', () => {
+    const eurExpense: Expense = {
+      id: 'exp-1',
+      tripId: 'trip-1',
+      title: 'Hotel Deposit',
+      amount: 200,
+      currency: 'EUR',
+      baseCurrency: 'USD',
+      exchangeRateToBase: 1.1, // custom historical rate -> $220 USD
+      amountInBase: 220,
+      date: '2026-07-10',
+      category: 'Accommodation',
+      paidById: 'm1',
+      splitType: 'equal',
+      splits: [
+        { memberId: 'm1', amount: 100 },
+        { memberId: 'm2', amount: 100 },
+      ],
+      createdAt: '2026-07-10T10:00:00Z',
+    };
+
+    const rebasedToInr = rebaseExpenseCurrency(eurExpense, 'USD', 'INR');
+    // Original transaction currency, amount, and split values stay intact
+    expect(rebasedToInr.currency).toBe('EUR');
+    expect(rebasedToInr.amount).toBe(200);
+    expect(rebasedToInr.splits).toEqual(eurExpense.splits);
+    expect(rebasedToInr.baseCurrency).toBe('INR');
+    // Historical USD snapshot ($220) converts cleanly into INR rather than resetting to EUR->INR spot
+    expect(rebasedToInr.amountInBase).toBe(convertCurrency(220, 'USD', 'INR'));
+
+    // Rebasing back to EUR restores exact 1:1 original EUR value
+    const rebasedBackToEur = rebaseExpenseCurrency(rebasedToInr, 'INR', 'EUR');
+    expect(rebasedBackToEur.baseCurrency).toBe('EUR');
+    expect(rebasedBackToEur.exchangeRateToBase).toBe(1);
+    expect(rebasedBackToEur.amountInBase).toBe(200);
+
+    // Zero-sum balances in new base currency remain consistent
+    const settlement: Settlement = {
+      id: 'set-1',
+      tripId: 'trip-1',
+      fromMemberId: 'm2',
+      toMemberId: 'm1',
+      amount: 50,
+      currency: 'USD',
+      baseCurrency: 'USD',
+      exchangeRateToBase: 1,
+      amountInBase: 50,
+      method: 'Wise',
+      date: '2026-07-11',
+      status: 'confirmed',
+    };
+    const rebasedSettlement = rebaseSettlementCurrency(settlement, 'USD', 'INR');
+    expect(rebasedSettlement.currency).toBe('USD');
+    expect(rebasedSettlement.amount).toBe(50);
+    expect(rebasedSettlement.baseCurrency).toBe('INR');
+    expect(rebasedSettlement.amountInBase).toBe(convertCurrency(50, 'USD', 'INR'));
+
+    const balancesInInr = calculateMemberBalances(
+      ['m1', 'm2'],
+      [rebasedToInr],
+      [rebasedSettlement],
+      'INR'
+    );
+    const m1Bal = balancesInInr.find((b) => b.memberId === 'm1')!;
+    const m2Bal = balancesInInr.find((b) => b.memberId === 'm2')!;
+    // Total net balances conserve zero-sum across members
+    expect(toMinorUnits(m1Bal.netBalance + m2Bal.netBalance, 'INR')).toBe(0);
+    expect(m1Bal.netBalance).toBeGreaterThan(0);
   });
 });

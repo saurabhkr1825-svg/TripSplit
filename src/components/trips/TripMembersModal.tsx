@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Calendar,
   Check,
   Copy,
+  KeyRound,
   Link2,
+  MessageCircle,
+  Share2,
   Shield,
+  ShieldOff,
   Trash2,
   UserCheck,
   UserMinus,
@@ -11,12 +16,16 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
+  InviteStatus,
   Trip,
-  TripInvite,
   TripMemberRole,
   TripMemberStatus,
 } from '../../types';
-import { getMemberById } from '../../utils/settlements';
+import {
+  buildInviteShareUrl,
+  buildWhatsAppShareUrl,
+  getInviteStatus,
+} from '../../utils/invites';
 import { Avatar } from '../ui/Avatar';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
@@ -28,6 +37,16 @@ interface TripMembersModalProps {
   trip: Trip;
 }
 
+const INVITE_STATUS_BADGE: Record<
+  Exclude<InviteStatus, 'invalid'>,
+  { label: string; variant: 'emerald' | 'amber' | 'rose' | 'neutral' }
+> = {
+  active: { label: 'Active', variant: 'emerald' },
+  expired: { label: 'Expired', variant: 'amber' },
+  revoked: { label: 'Revoked', variant: 'rose' },
+  exhausted: { label: 'Limit Reached', variant: 'neutral' },
+};
+
 export const TripMembersModal: React.FC<TripMembersModalProps> = ({
   open,
   onClose,
@@ -35,361 +54,482 @@ export const TripMembersModal: React.FC<TripMembersModalProps> = ({
 }) => {
   const {
     members,
-    currentUserId,
+    invites,
+    currentUser,
     isCurrentUserTripAdmin,
     loadTripInvites,
     createTripInvite,
     revokeTripInvite,
     updateTripMemberRole,
     updateTripMemberStatus,
+    removeTripMember,
+    showConfirm,
     pushToast,
   } = useApp();
 
   const isAdmin = isCurrentUserTripAdmin(trip);
-  const [tripInvites, setTripInvites] = useState<TripInvite[]>([]);
-  const [inviteRole, setInviteRole] = useState<TripMemberRole>('member');
   const [creatingInvite, setCreatingInvite] = useState(false);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [expiresInDays, setExpiresInDays] = useState<number>(7);
+  const [maxUses, setMaxUses] = useState<string>('unlimited');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedMode, setCopiedMode] = useState<'link' | 'code' | null>(null);
+  const [loadingInvites, setLoadingInvites] = useState(false);
+
+  const canNativeShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   useEffect(() => {
     if (!open || !isAdmin) return;
-    let active = true;
-    setError(null);
-    void loadTripInvites(trip.id)
-      .then((rows) => {
-        if (active) setTripInvites(rows);
-      })
-      .catch((err) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : 'Unable to load invites');
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [open, trip.id, isAdmin, loadTripInvites]);
+    setLoadingInvites(true);
+    void loadTripInvites(trip.id).finally(() => setLoadingInvites(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, trip.id, isAdmin]);
 
-  const memberships =
-    trip.tripMembers && trip.tripMembers.length > 0
-      ? trip.tripMembers
-      : trip.memberIds.map((memberId) => ({
-          id: `tm-${trip.id}-${memberId}`,
-          tripId: trip.id,
-          memberId,
-          role: (memberId === trip.createdBy ? 'admin' : 'member') as TripMemberRole,
-          status: 'active' as TripMemberStatus,
-          joinedAt: `${trip.startDate}T00:00:00Z`,
-          leftAt: null,
-        }));
+  const memberships = trip.tripMembers ?? [];
+  const tripInvites = invites.filter((i) => i.tripId === trip.id);
 
-  const handleCreateInvite = async () => {
+  const handleGenerateInvite = async () => {
     setCreatingInvite(true);
-    setError(null);
     try {
-      const created = await createTripInvite(trip.id, {
-        role: inviteRole,
-        expiresInDays: 7,
+      await createTripInvite(trip.id, {
+        role: 'member',
+        expiresInDays,
+        maxUses: maxUses === 'unlimited' ? null : Number(maxUses),
       });
-      setTripInvites((prev) => [created, ...prev]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create invite');
+      pushToast({
+        type: 'error',
+        title: 'Unable to create invite',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
     } finally {
       setCreatingInvite(false);
     }
   };
 
-  const handleCopyInvite = async (code: string) => {
-    const url = `${window.location.origin}/join/${code}`;
+  const handleCopyText = async (
+    value: string,
+    inviteId: string,
+    mode: 'link' | 'code'
+  ) => {
     try {
-      await navigator.clipboard.writeText(url);
-      setCopiedCode(code);
+      await navigator.clipboard.writeText(value);
+      setCopiedId(inviteId);
+      setCopiedMode(mode);
+      setTimeout(() => {
+        setCopiedId(null);
+        setCopiedMode(null);
+      }, 2000);
       pushToast({
-        type: 'info',
-        title: 'Invite link copied',
-        description: url,
+        type: 'success',
+        title: mode === 'link' ? 'Invitation link copied' : 'Join code copied',
+        description: value,
       });
-      setTimeout(() => setCopiedCode(null), 2000);
     } catch {
       pushToast({
         type: 'info',
-        title: `Invite code: ${code}`,
-        description: `Share link: ${url}`,
+        title: mode === 'link' ? 'Invite Link' : 'Join Code',
+        description: value,
       });
     }
   };
 
-  const handleRevokeInvite = async (inviteId: string) => {
+  const handleNativeShare = async (code: string, shareUrl: string) => {
+    if (!canNativeShare) return;
     try {
-      await revokeTripInvite(inviteId);
-      setTripInvites((prev) =>
-        prev.map((i) =>
-          i.id === inviteId
-            ? { ...i, revokedAt: new Date().toISOString() }
-            : i
-        )
-      );
+      await navigator.share({
+        title: `Join "${trip.title}" on TripSplit`,
+        text: `${currentUser.name} invited you to collaborate on "${trip.title}" (${trip.region}). Join code: ${code}`,
+        url: shareUrl,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not revoke invite');
+      if (err instanceof Error && err.name === 'AbortError') return;
+      pushToast({
+        type: 'error',
+        title: 'Share sheet unavailable',
+        description: 'Copy the invitation link instead.',
+      });
     }
   };
 
-  const activeInvites = tripInvites.filter(
-    (inv) =>
-      !inv.revokedAt && new Date(inv.expiresAt).getTime() > Date.now()
-  );
+  const handleRoleChange = async (memberId: string, role: TripMemberRole) => {
+    try {
+      await updateTripMemberRole(trip.id, memberId, role);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Permission denied',
+        description: err instanceof Error ? err.message : 'Only admins can update roles.',
+      });
+    }
+  };
+
+  const handleStatusToggle = async (
+    memberId: string,
+    currentStatus: TripMemberStatus
+  ) => {
+    const nextStatus: TripMemberStatus =
+      currentStatus === 'active' ? 'departed' : 'active';
+    try {
+      await updateTripMemberStatus(trip.id, memberId, nextStatus);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Permission denied',
+        description: err instanceof Error ? err.message : 'Only admins can update status.',
+      });
+    }
+  };
+
+  const handleRemoveMember = (memberId: string, memberName: string) => {
+    showConfirm({
+      title: `Remove ${memberName}?`,
+      description: `Remove ${memberName} from "${trip.title}"? Historical expenses and settlements remain preserved.`,
+      confirmLabel: 'Remove Member',
+      variant: 'danger',
+      onConfirm: () => {
+        void removeTripMember(trip.id, memberId).catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Cannot remove member',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      },
+    });
+  };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Trip Members & Invites"
-      subtitle={`Manage roles, join/departure dates, and invite links for ${trip.title}`}
+      title="Members & Invites"
+      subtitle={`${trip.title} · ${memberships.filter((m) => m.status === 'active').length} active travelers`}
       maxWidth="lg"
     >
       <div className="space-y-6">
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl bg-[#FFF1F2] border border-[#FFE4E6] px-3.5 py-2.5 text-xs font-medium text-[#E11D48]"
-          >
-            {error}
-          </div>
-        )}
-
-        {/* Member Roster */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-              Travelers ({memberships.length})
-            </h3>
-            {!isAdmin && (
-              <span className="text-[11px] text-[#64748B]">
-                Only trip admins can manage roles &amp; invites
-              </span>
-            )}
+        {/* Invite Link Management (Admins only) */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h4 className="text-sm font-bold text-[#0F172A]">
+                Share Trip Invite
+              </h4>
+              <p className="text-xs text-[#64748B]">
+                {isAdmin
+                  ? 'Generate secure links or join codes so friends can collaborate.'
+                  : 'Only trip admins can generate or manage invitation links.'}
+              </p>
+            </div>
           </div>
 
-          <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E2E8F0] bg-white">
+          {isAdmin && (
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex flex-col sm:flex-row sm:items-end gap-2.5">
+              <div className="flex-1 min-w-[120px]">
+                <label
+                  htmlFor="invite-expiry"
+                  className="block text-[11px] font-semibold text-[#475569] mb-1"
+                >
+                  Expires In
+                </label>
+                <select
+                  id="invite-expiry"
+                  value={expiresInDays}
+                  onChange={(e) => setExpiresInDays(Number(e.target.value))}
+                  className="w-full h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-medium text-[#0F172A]"
+                >
+                  <option value={1}>24 hours</option>
+                  <option value={7}>7 days</option>
+                  <option value={30}>30 days</option>
+                </select>
+              </div>
+
+              <div className="flex-1 min-w-[130px]">
+                <label
+                  htmlFor="invite-max-uses"
+                  className="block text-[11px] font-semibold text-[#475569] mb-1"
+                >
+                  Usage Limit
+                </label>
+                <select
+                  id="invite-max-uses"
+                  value={maxUses}
+                  onChange={(e) => setMaxUses(e.target.value)}
+                  className="w-full h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-medium text-[#0F172A]"
+                >
+                  <option value="unlimited">Unlimited uses</option>
+                  <option value="1">1 use (Single guest)</option>
+                  <option value="5">Up to 5 guests</option>
+                  <option value="10">Up to 10 guests</option>
+                </select>
+              </div>
+
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleGenerateInvite}
+                disabled={creatingInvite}
+                className="shrink-0 h-9"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                {creatingInvite ? 'Generating…' : 'Generate Invite Link'}
+              </Button>
+            </div>
+          )}
+
+          {isAdmin && (
+            <div className="space-y-2.5">
+              {loadingInvites ? (
+                <p className="text-xs text-[#64748B]">Loading invite links…</p>
+              ) : tripInvites.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs text-[#64748B]">
+                  No invitations generated yet. Create one above to invite friends to this trip.
+                </div>
+              ) : (
+                tripInvites.map((inv) => {
+                  const status = getInviteStatus(inv);
+                  const statusMeta = INVITE_STATUS_BADGE[status];
+                  const isInviteActive = status === 'active';
+                  const shareUrl = buildInviteShareUrl(inv.code);
+                  const whatsappUrl = buildWhatsAppShareUrl({
+                    tripTitle: trip.title,
+                    code: inv.code,
+                    url: shareUrl,
+                    inviterName: currentUser.name,
+                  });
+                  const linkCopied =
+                    copiedId === inv.id && copiedMode === 'link';
+                  const codeCopied =
+                    copiedId === inv.id && copiedMode === 'code';
+
+                  return (
+                    <div
+                      key={inv.id}
+                      className={`rounded-xl border p-3 space-y-2.5 ${
+                        isInviteActive
+                          ? 'border-[#E2E8F0] bg-white'
+                          : 'border-[#F1F5F9] bg-[#F8FAFC] opacity-85'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs font-bold text-[#0F172A] tracking-wide">
+                              {inv.code}
+                            </span>
+                            <Badge variant={statusMeta.variant}>
+                              {statusMeta.label}
+                            </Badge>
+                            <Badge variant="neutral" className="capitalize">
+                              {inv.role}
+                            </Badge>
+                          </div>
+
+                          <div className="flex items-center gap-3 flex-wrap text-[11px] text-[#64748B]">
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="h-3 w-3" />
+                              Expires{' '}
+                              {new Date(inv.expiresAt).toLocaleDateString()}
+                            </span>
+                            <span>
+                              Uses: {inv.useCount} / {inv.maxUses ?? '∞'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {isInviteActive && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void revokeTripInvite(inv.id)}
+                            className="text-[#E11D48] hover:bg-[#FFF1F2]"
+                          >
+                            <ShieldOff className="h-3.5 w-3.5" />
+                            Revoke
+                          </Button>
+                        )}
+                      </div>
+
+                      {isInviteActive && (
+                        <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-[#F1F5F9]">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              void handleCopyText(shareUrl, inv.id, 'link')
+                            }
+                          >
+                            {linkCopied ? (
+                              <Check className="h-3.5 w-3.5 text-[#059669]" />
+                            ) : (
+                              <Link2 className="h-3.5 w-3.5" />
+                            )}
+                            {linkCopied ? 'Copied Link' : 'Copy Link'}
+                          </Button>
+
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              void handleCopyText(inv.code, inv.id, 'code')
+                            }
+                          >
+                            {codeCopied ? (
+                              <Check className="h-3.5 w-3.5 text-[#059669]" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {codeCopied ? 'Copied Code' : 'Copy Code'}
+                          </Button>
+
+                          <a
+                            href={whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-xs font-semibold text-[#047857] transition-colors"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp
+                          </a>
+
+                          {canNativeShare && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                void handleNativeShare(inv.code, shareUrl)
+                              }
+                            >
+                              <Share2 className="h-3.5 w-3.5" />
+                              Share
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Member Role & Participation Status */}
+        <section className="space-y-3 pt-4 border-t border-[#F1F5F9]">
+          <h4 className="text-sm font-bold text-[#0F172A]">
+            Trip Collaborators
+          </h4>
+
+          <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E2E8F0] overflow-hidden">
             {memberships.map((tm) => {
-              const member = getMemberById(members, tm.memberId);
-              if (!member) return null;
-              const isMe = member.id === currentUserId;
-              const joinedLabel = tm.joinedAt.slice(0, 10);
-              const leftLabel = tm.leftAt ? tm.leftAt.slice(0, 10) : null;
+              const m = members.find((mem) => mem.id === tm.memberId);
+              if (!m) return null;
+              const isCreator = trip.createdBy === m.id;
+              const isSelf = m.id === currentUser.id;
+              const activeAdminCount = memberships.filter(
+                (x) => x.role === 'admin' && x.status === 'active'
+              ).length;
+              const isSoleActiveAdmin =
+                tm.role === 'admin' &&
+                tm.status === 'active' &&
+                activeAdminCount <= 1;
 
               return (
                 <div
-                  key={tm.id}
-                  className="p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  key={tm.memberId}
+                  className="px-3.5 py-2.5 bg-white flex items-center justify-between gap-3 flex-wrap"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Avatar member={member} size="sm" />
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar member={m} size="sm" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-bold text-[#0F172A] truncate">
-                          {member.name}
+                          {m.name}
                         </span>
-                        {isMe && <Badge variant="indigo">You</Badge>}
-                        <Badge
-                          variant={tm.role === 'admin' ? 'indigo' : 'neutral'}
-                        >
-                          {tm.role === 'admin' ? 'Admin' : 'Member'}
-                        </Badge>
-                        <Badge
-                          variant={
-                            tm.status === 'active'
-                              ? 'emerald'
-                              : tm.status === 'departed'
-                              ? 'amber'
-                              : 'neutral'
-                          }
-                        >
-                          {tm.status}
-                        </Badge>
+                        {isCreator && (
+                          <Badge variant="indigo">
+                            <KeyRound className="h-2.5 w-2.5" />
+                            Creator
+                          </Badge>
+                        )}
+                        {tm.status !== 'active' && (
+                          <Badge variant="amber" className="capitalize">
+                            {tm.status}
+                          </Badge>
+                        )}
                       </div>
-                      <p className="text-[11px] text-[#64748B] truncate mt-0.5">
-                        {member.email} · Joined {joinedLabel}
-                        {leftLabel ? ` · Left ${leftLabel}` : ''}
+                      <p className="text-[11px] text-[#64748B] truncate">
+                        {m.email}
                       </p>
                     </div>
                   </div>
 
-                  {isAdmin && (
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  {isAdmin && !isCreator ? (
+                    <div className="flex items-center gap-2">
                       <select
-                        aria-label={`Role for ${member.name}`}
+                        aria-label={`Role for ${m.name}`}
                         value={tm.role}
-                        disabled={isMe && memberships.filter((m) => m.role === 'admin' && m.status === 'active').length <= 1}
+                        disabled={isSelf && isSoleActiveAdmin}
                         onChange={(e) =>
-                          void updateTripMemberRole(
-                            trip.id,
-                            member.id,
+                          void handleRoleChange(
+                            m.id,
                             e.target.value as TripMemberRole
                           )
                         }
-                        className="h-8 px-2 rounded-lg border border-[#E2E8F0] bg-white text-xs text-[#334155]"
+                        className="h-8 px-2 rounded-lg border border-[#E2E8F0] text-xs font-semibold bg-white disabled:opacity-60"
                       >
                         <option value="admin">Admin</option>
                         <option value="member">Member</option>
                       </select>
 
-                      {tm.status === 'active' ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isMe}
-                            onClick={() =>
-                              void updateTripMemberStatus(
-                                trip.id,
-                                member.id,
-                                'departed'
-                              )
-                            }
-                            aria-label={`Mark ${member.name} departed`}
-                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#FFFBEB] text-xs font-medium text-[#D97706] disabled:opacity-40 cursor-pointer"
-                          >
-                            <UserMinus className="h-3.5 w-3.5" />
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isSelf && isSoleActiveAdmin}
+                        onClick={() => void handleStatusToggle(m.id, tm.status)}
+                        title={
+                          tm.status === 'active'
+                            ? 'Exclude from new splits while keeping ledger history'
+                            : 'Restore active participation'
+                        }
+                      >
+                        {tm.status === 'active' ? (
+                          <>
+                            <UserMinus className="h-3.5 w-3.5 text-[#D97706]" />
                             Departed
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isMe}
-                            onClick={() =>
-                              void updateTripMemberStatus(
-                                trip.id,
-                                member.id,
-                                'inactive'
-                              )
-                            }
-                            aria-label={`Mark ${member.name} inactive`}
-                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#64748B] disabled:opacity-40 cursor-pointer"
-                          >
-                            Inactive
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void updateTripMemberStatus(
-                              trip.id,
-                              member.id,
-                              'active'
-                            )
-                          }
-                          aria-label={`Reactivate ${member.name}`}
-                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#D1FAE5] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-xs font-semibold text-[#059669] cursor-pointer"
+                          </>
+                        ) : (
+                          <>
+                            <UserCheck className="h-3.5 w-3.5 text-[#059669]" />
+                            Reactivate
+                          </>
+                        )}
+                      </Button>
+
+                      {!isSelf && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleRemoveMember(m.id, m.name)}
+                          aria-label={`Remove ${m.name}`}
+                          className="text-[#E11D48] hover:bg-[#FFF1F2]"
                         >
-                          <UserCheck className="h-3.5 w-3.5" />
-                          Reactivate
-                        </button>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                       )}
                     </div>
+                  ) : (
+                    <Badge variant={tm.role === 'admin' ? 'indigo' : 'neutral'}>
+                      <Shield className="h-3 w-3" />
+                      {tm.role === 'admin' ? 'Admin' : 'Member'}
+                    </Badge>
                   )}
                 </div>
               );
             })}
           </div>
-        </div>
-
-        {/* Shareable Invites (Admin Only) */}
-        {isAdmin && (
-          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5">
-                  <Link2 className="h-3.5 w-3.5 text-[#3B5BDB]" />
-                  Shareable Invite Links
-                </h3>
-                <p className="text-[11px] text-[#64748B]">
-                  New members join with today&apos;s timestamp and are protected from pre-join expenses.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <select
-                  aria-label="Invite role"
-                  value={inviteRole}
-                  onChange={(e) =>
-                    setInviteRole(e.target.value as TripMemberRole)
-                  }
-                  className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-xs"
-                >
-                  <option value="member">Role: Member</option>
-                  <option value="admin">Role: Admin</option>
-                </select>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={creatingInvite}
-                  onClick={() => void handleCreateInvite()}
-                >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  {creatingInvite ? 'Creating…' : 'Create Invite'}
-                </Button>
-              </div>
-            </div>
-
-            {activeInvites.length === 0 ? (
-              <p className="text-xs text-[#64748B]">
-                No active invite links yet. Create one to invite collaborators.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {activeInvites.map((inv) => (
-                  <div
-                    key={inv.id}
-                    className="flex items-center justify-between gap-2 bg-white border border-[#E2E8F0] rounded-xl px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <code className="text-xs font-bold font-mono text-[#3B5BDB]">
-                          {inv.code}
-                        </code>
-                        <Badge variant="neutral">
-                          <Shield className="h-3 w-3" />
-                          {inv.role}
-                        </Badge>
-                      </div>
-                      <p className="text-[11px] text-[#64748B] truncate">
-                        Expires {inv.expiresAt.slice(0, 10)} · Uses:{' '}
-                        {inv.useCount}
-                        {inv.maxUses ? `/${inv.maxUses}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => void handleCopyInvite(inv.code)}
-                      >
-                        {copiedCode === inv.code ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-[#059669]" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5" />
-                            Copy Link
-                          </>
-                        )}
-                      </Button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRevokeInvite(inv.id)}
-                        aria-label={`Revoke invite ${inv.code}`}
-                        className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        </section>
       </div>
     </Modal>
   );

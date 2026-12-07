@@ -1,6 +1,6 @@
 import React from 'react';
 import { CurrencyCode, Member } from '../../types';
-import { formatCurrency } from '../../utils/currency';
+import { formatCurrency, toMinorUnits } from '../../utils/currency';
 import { getMemberById, MemberBalanceSummary } from '../../utils/settlements';
 import { Avatar } from '../ui/Avatar';
 import { Card } from '../ui/Card';
@@ -53,6 +53,7 @@ export const PaidVsConsumedChart: React.FC<PaidVsConsumedChartProps> = ({
           const paidPct = (b.paid / maxVal) * 100;
           const consumedPct = (b.consumed / maxVal) * 100;
           const diff = b.paid - b.consumed;
+          const diffMinor = toMinorUnits(diff, currency);
 
           return (
             <div key={b.memberId} className="space-y-1.5">
@@ -65,16 +66,16 @@ export const PaidVsConsumedChart: React.FC<PaidVsConsumedChartProps> = ({
                 </div>
                 <span
                   className={`font-bold tabular-nums shrink-0 ${
-                    diff > 0.01
+                    diffMinor > 0
                       ? 'text-[#059669]'
-                      : diff < -0.01
+                      : diffMinor < 0
                       ? 'text-[#E11D48]'
                       : 'text-[#64748B]'
                   }`}
                 >
-                  {Math.abs(diff) < 0.02
+                  {diffMinor === 0
                     ? 'Even'
-                    : `${diff > 0 ? '+' : ''}${formatCurrency(diff, currency)}`}
+                    : `${diffMinor > 0 ? '+' : ''}${formatCurrency(diff, currency)}`}
                 </span>
               </div>
 

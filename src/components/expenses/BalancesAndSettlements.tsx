@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Sparkles, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Trip } from '../../types';
-import { formatCurrency } from '../../utils/currency';
+import { formatCurrency, toMinorUnits } from '../../utils/currency';
 import {
   calculateDirectDebts,
   calculateMemberBalances,
@@ -77,8 +77,9 @@ export const BalancesAndSettlements: React.FC<{
           {balances.map((b) => {
             const member = getMemberById(members, b.memberId);
             if (!member) return null;
-            const isPositive = b.netBalance > 0.01;
-            const isNegative = b.netBalance < -0.01;
+            const netMinor = toMinorUnits(b.netBalance, trip.baseCurrency);
+            const isPositive = netMinor > 0;
+            const isNegative = netMinor < 0;
             const isMe = member.id === currentUserId;
 
             return (

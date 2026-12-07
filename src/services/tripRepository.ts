@@ -10,6 +10,7 @@ import {
   TravelLogistics,
   Trip,
   TripInvite,
+  TripInvitePreview,
   TripMember,
   TripMemberRole,
   TripMemberStatus,
@@ -37,6 +38,7 @@ import {
   mapProfileToMember,
 } from '../types/database';
 import { toMinorUnits } from '../utils/currency';
+import { generateSecureInviteCode } from '../utils/invites';
 
 export interface WorkspaceDataset {
   members: Member[];
@@ -299,6 +301,21 @@ export async function updateTripMemberStatusInDb(
   if (error) throw new Error(error.message);
 }
 
+export async function removeTripMemberFromDb(
+  tripId: string,
+  userId: string
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Supabase client not configured');
+
+  const { error } = await supabase
+    .from('trip_members')
+    .delete()
+    .eq('trip_id', tripId)
+    .eq('user_id', userId);
+  if (error) throw new Error(error.message);
+}
+
 export async function fetchTripInvitesFromDb(
   tripId: string
 ): Promise<TripInvite[]> {
@@ -323,11 +340,7 @@ export async function createTripInviteInDb(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const randomToken = Array.from(crypto.getRandomValues(new Uint8Array(5)))
-    .map((b) => b.toString(36).toUpperCase().padStart(2, '0'))
-    .join('')
-    .slice(0, 8);
-  const code = `TS-${randomToken}`;
+  const code = generateSecureInviteCode(8);
   const expiresAt = new Date(
     Date.now() + (opts.expiresInDays ?? 7) * 86400000
   ).toISOString();
@@ -349,6 +362,76 @@ export async function createTripInviteInDb(
     throw new Error(error?.message ?? 'Failed to create invite');
   }
   return mapDbInvite(data as DbTripInviteRow);
+}
+
+interface RawInvitePreviewRow {
+  valid?: boolean;
+  status?: TripInvitePreview['status'];
+  trip_id?: string | null;
+  trip_title?: string | null;
+  trip_region?: string | null;
+  trip_start_date?: string | null;
+  trip_end_date?: string | null;
+  trip_base_currency?: CurrencyCode | null;
+  inviter_name?: string | null;
+  role?: TripMemberRole | null;
+  expires_at?: string | null;
+  max_uses?: number | null;
+  use_count?: number | null;
+  already_member?: boolean | null;
+  error_reason?: string | null;
+}
+
+export async function previewTripInviteFromDb(
+  code: string
+): Promise<TripInvitePreview | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const clean = code.trim();
+  if (!clean) {
+    return {
+      valid: false,
+      status: 'invalid',
+      errorReason: 'Enter an invite code to validate your invitation.',
+    };
+  }
+
+  const { data, error } = await supabase.rpc('preview_trip_invite', {
+    p_code: clean,
+  });
+
+  if (error) {
+    const msg = error.message.toLowerCase();
+    // Graceful fallback if optional 0005 preview RPC has not been applied yet
+    if (
+      error.code === 'PGRST202' ||
+      msg.includes('preview_trip_invite') ||
+      msg.includes('schema cache')
+    ) {
+      return null;
+    }
+    throw new Error(error.message);
+  }
+
+  const row = (data ?? {}) as RawInvitePreviewRow;
+  return {
+    valid: Boolean(row.valid),
+    status: row.status ?? 'invalid',
+    tripId: row.trip_id ?? undefined,
+    tripTitle: row.trip_title ?? undefined,
+    tripRegion: row.trip_region ?? undefined,
+    tripStartDate: row.trip_start_date ?? undefined,
+    tripEndDate: row.trip_end_date ?? undefined,
+    tripBaseCurrency: row.trip_base_currency ?? undefined,
+    inviterName: row.inviter_name ?? undefined,
+    role: row.role ?? undefined,
+    expiresAt: row.expires_at ?? undefined,
+    maxUses: row.max_uses ?? null,
+    useCount: row.use_count ?? undefined,
+    alreadyMember: Boolean(row.already_member),
+    errorReason: row.error_reason ?? undefined,
+  };
 }
 
 export async function revokeTripInviteInDb(inviteId: string): Promise<void> {

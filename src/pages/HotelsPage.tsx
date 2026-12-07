@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { CurrencyCode } from '../types';
-import { convertCurrency, formatCurrency } from '../utils/currency';
+import { convertCurrency, formatCurrency, getCurrencyDecimals } from '../utils/currency';
 import { computeSplits } from '../utils/settlements';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -100,6 +100,7 @@ export const HotelsPage: React.FC = () => {
   const {
     trips,
     currentUserId,
+    preferredCurrency,
     addItineraryStop,
     addLogisticsItem,
     addOrUpdateExpense,
@@ -114,6 +115,7 @@ export const HotelsPage: React.FC = () => {
 
   const selectedTrip =
     trips.find((t) => t.id === targetTripId) ?? trips[0];
+  const displayCurrency = selectedTrip?.baseCurrency ?? preferredCurrency;
 
   const filtered = STAY_LISTINGS.filter((s) => {
     const q = query.trim().toLowerCase();
@@ -174,7 +176,7 @@ export const HotelsPage: React.FC = () => {
       selectedTrip.memberIds,
       'equal',
       {},
-      stay.currency === 'JPY' ? 0 : 2
+      getCurrencyDecimals(stay.currency)
     );
 
     addOrUpdateExpense({
@@ -331,8 +333,16 @@ export const HotelsPage: React.FC = () => {
                     Total upfront ({stay.nights} nights, taxes incl.)
                   </span>
                   <span className="text-lg font-extrabold text-[#0F172A] tabular-nums">
-                    {formatCurrency(stay.totalPrice, stay.currency)}
+                    {formatCurrency(
+                      convertCurrency(stay.totalPrice, stay.currency, displayCurrency),
+                      displayCurrency
+                    )}
                   </span>
+                  {stay.currency !== displayCurrency && (
+                    <span className="text-[11px] text-[#64748B] block tabular-nums">
+                      Listed at {formatCurrency(stay.totalPrice, stay.currency)}
+                    </span>
+                  )}
                 </div>
                 <div className="text-right">
                   <span className="text-[11px] text-[#64748B] flex items-center justify-end gap-1">
@@ -340,7 +350,11 @@ export const HotelsPage: React.FC = () => {
                     Split {groupSize} ways
                   </span>
                   <span className="text-sm font-bold text-[#059669] tabular-nums">
-                    {formatCurrency(perPersonNight, stay.currency)} / night each
+                    {formatCurrency(
+                      convertCurrency(perPersonNight, stay.currency, displayCurrency),
+                      displayCurrency
+                    )}{' '}
+                    / night each
                   </span>
                 </div>
               </div>

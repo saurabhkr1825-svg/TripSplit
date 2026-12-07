@@ -30,9 +30,9 @@ import { Avatar, AvatarStack } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { EmptyState } from '../components/ui/EmptyState';
+import { EmptyState, WorkspaceErrorState } from '../components/ui/EmptyState';
+import { TripWorkspaceSkeleton } from '../components/ui/Skeleton';
 import { AddStopModal } from '../components/trips/AddStopModal';
-import { TripMembersModal } from '../components/trips/TripMembersModal';
 import { InteractiveRouteMap } from '../components/trips/InteractiveRouteMap';
 import { ItineraryTimeline } from '../components/trips/ItineraryTimeline';
 import { LogisticsPanel } from '../components/trips/LogisticsPanel';
@@ -57,9 +57,14 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
     trips,
     members,
     expenses,
+    authLoading,
+    dataLoading,
+    workspaceError,
+    refreshWorkspace,
     closeTripWorkspace,
     openQuickExpense,
     openTripModal,
+    openInviteModal,
     archiveTrip,
     deleteTrip,
     deleteExpense,
@@ -92,12 +97,28 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
   const [addStopOpen, setAddStopOpen] = useState(false);
   const [addStopDay, setAddStopDay] = useState(0);
   const [editingStop, setEditingStop] = useState<ItineraryStop | null>(null);
-  const [membersModalOpen, setMembersModalOpen] = useState(false);
 
   useEffect(() => {
     setSelectedDayIndex('all');
     setActiveStopId(trip?.stops[0]?.id ?? null);
   }, [trip?.id]);
+
+  if (!propTrip && (authLoading || (dataLoading && !trip))) {
+    return <TripWorkspaceSkeleton />;
+  }
+
+  if (!trip && workspaceError) {
+    return (
+      <WorkspaceErrorState
+        title="Unable to load trip workspace"
+        message={workspaceError}
+        onRetry={() => void refreshWorkspace()}
+        retrying={dataLoading}
+        secondaryLabel="Back to My Trips"
+        onSecondary={closeTripWorkspace}
+      />
+    );
+  }
 
   if (!trip) {
     return (
@@ -194,11 +215,11 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setMembersModalOpen(true)}
+                    onClick={() => openInviteModal(trip.id)}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EDF2FF] hover:border-[#C7D2FE] text-[11px] font-semibold text-[#3B5BDB] transition-colors cursor-pointer"
                   >
                     <Users className="h-3 w-3" />
-                    Members &amp; Invites
+                    Invite Members
                   </button>
                 </div>
               </div>
@@ -503,9 +524,14 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                             className="hover:bg-[#F8FAFC] transition-colors"
                           >
                             <td className="py-3 px-4">
-                              <p className="font-semibold text-[#0F172A]">
-                                {exp.title}
-                              </p>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="font-semibold text-[#0F172A]">
+                                  {exp.title}
+                                </p>
+                                {exp.isFixedCost && (
+                                  <Badge variant="indigo">Fixed Cost</Badge>
+                                )}
+                              </div>
                               <p className="text-xs text-[#64748B]">
                                 {exp.date}
                                 {exp.notes ? ` · ${exp.notes}` : ''}
@@ -528,7 +554,19 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                               {exp.splitType} ({exp.splits.length})
                             </td>
                             <td className="py-3 px-4 text-right font-bold text-[#0F172A] tabular-nums">
-                              {formatCurrency(exp.amount, exp.currency)}
+                              <div>{formatCurrency(exp.amount, exp.currency)}</div>
+                              {exp.currency !== trip.baseCurrency && (
+                                <div className="text-[11px] font-medium text-[#64748B]">
+                                  ≈{' '}
+                                  {formatCurrency(
+                                    getExpenseAmountInCurrency(
+                                      exp,
+                                      trip.baseCurrency
+                                    ),
+                                    trip.baseCurrency
+                                  )}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4 text-right">
                               {canCurrentUserEditExpense(trip, exp) ? (
@@ -590,12 +628,6 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
         trip={trip}
         defaultDayIndex={addStopDay}
         editingStop={editingStop}
-      />
-
-      <TripMembersModal
-        open={membersModalOpen}
-        onClose={() => setMembersModalOpen(false)}
-        trip={trip}
       />
     </div>
   );

@@ -140,6 +140,7 @@ export interface DbExpenseRow {
   category: ExpenseCategory;
   paid_by: string;
   split_type: SplitType;
+  is_fixed_cost?: boolean;
   linked_stop_id: string | null;
   notes: string | null;
   created_by: string;
@@ -319,6 +320,7 @@ export function mapDbExpenseToExpense(row: DbExpenseRow): Expense {
     paidById: row.paid_by,
     splitType: row.split_type,
     splits,
+    isFixedCost: Boolean(row.is_fixed_cost),
     linkedStopId: row.linked_stop_id ?? undefined,
     notes: row.notes ?? undefined,
     createdBy: row.created_by,

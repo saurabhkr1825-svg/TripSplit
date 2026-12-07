@@ -502,4 +502,16 @@ describe('late-joiner protection & early-departure handling', () => {
       )
     ).toEqual(['m1', 'm2']);
   });
+
+  it('offers all active members for fixed trip costs regardless of join/departure dates', () => {
+    // Ordinary expense on July 2 excludes late-joiner; Fixed cost includes all active members
+    expect(getEligibleParticipantIds(tripFixture, '2026-07-02', false)).toEqual([
+      'admin',
+      'early-leaver',
+    ]);
+    expect(getEligibleParticipantIds(tripFixture, '2026-07-02', true)).toEqual([
+      'admin',
+      'late-joiner',
+    ]);
+  });
 });

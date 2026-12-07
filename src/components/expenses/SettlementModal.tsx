@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CurrencyCode, Settlement, SettlementStatus } from '../../types';
-import { formatCurrency } from '../../utils/currency';
+import { formatCurrency, getCurrencyDecimals } from '../../utils/currency';
 import { getMemberById } from '../../utils/settlements';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
@@ -124,8 +124,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
           <input
             id="set-amount"
             type="number"
-            step="any"
-            min="0.01"
+            step={getCurrencyDecimals(currency) === 0 ? '1' : '0.01'}
+            min={getCurrencyDecimals(currency) === 0 ? '1' : '0.01'}
             value={amountStr}
             onChange={(e) => setAmountStr(e.target.value)}
             className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"

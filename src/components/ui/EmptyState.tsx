@@ -1,4 +1,5 @@
 import React from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { Button } from './Button';
 
 interface EmptyStateProps {
@@ -30,6 +31,57 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
           {actionLabel}
         </Button>
       )}
+    </div>
+  );
+};
+
+interface WorkspaceErrorStateProps {
+  title?: string;
+  message: string;
+  onRetry?: () => void;
+  retrying?: boolean;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}
+
+export const WorkspaceErrorState: React.FC<WorkspaceErrorStateProps> = ({
+  title = 'Unable to load workspace data',
+  message,
+  onRetry,
+  retrying = false,
+  secondaryLabel,
+  onSecondary,
+}) => {
+  return (
+    <div
+      role="alert"
+      className="flex flex-col items-center justify-center text-center py-10 px-6 rounded-2xl border border-[#FFE4E6] bg-white space-y-3"
+    >
+      <div className="h-11 w-11 rounded-xl bg-[#FFF1F2] text-[#E11D48] flex items-center justify-center">
+        <AlertTriangle className="h-5 w-5" />
+      </div>
+      <div className="space-y-1 max-w-md">
+        <h3 className="text-base font-bold text-[#0F172A]">{title}</h3>
+        <p className="text-xs text-[#64748B] leading-relaxed">{message}</p>
+      </div>
+      <div className="flex items-center gap-2.5 flex-wrap pt-1">
+        {onRetry && (
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={onRetry}
+            disabled={retrying}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${retrying ? 'animate-spin' : ''}`} />
+            {retrying ? 'Retrying…' : 'Retry'}
+          </Button>
+        )}
+        {secondaryLabel && onSecondary && (
+          <Button variant="secondary" size="sm" onClick={onSecondary}>
+            {secondaryLabel}
+          </Button>
+        )}
+      </div>
     </div>
   );
 };
