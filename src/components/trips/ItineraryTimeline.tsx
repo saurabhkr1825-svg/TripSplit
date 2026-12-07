@@ -61,6 +61,11 @@ interface ItineraryTimelineProps {
   onSelectStop: (stopId: string) => void;
   onOpenAddStop?: (dayIndex?: number) => void;
   onOpenEditStop?: (stop: ItineraryStop) => void;
+  onMoveStop?: (stopId: string, direction: 'up' | 'down') => void;
+  onMoveStopToDay?: (stopId: string, targetDayIndex: number) => void;
+  onDeleteStop?: (stop: ItineraryStop) => void;
+  onChangeTravelMode?: (stopId: string, mode: TravelMode) => void;
+  hideExpenseLinks?: boolean;
   readOnly?: boolean;
 }
 
@@ -72,6 +77,11 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
   onSelectStop,
   onOpenAddStop,
   onOpenEditStop,
+  onMoveStop,
+  onMoveStopToDay,
+  onDeleteStop,
+  onChangeTravelMode,
+  hideExpenseLinks = false,
   readOnly = false,
 }) => {
   const {
@@ -246,32 +256,43 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
                         tripCurrency={trip.baseCurrency}
                         onSelect={() => onSelectStop(stop.id)}
                         onMoveUp={() =>
-                          moveItineraryStop(trip.id, stop.id, 'up')
+                          onMoveStop
+                            ? onMoveStop(stop.id, 'up')
+                            : moveItineraryStop(trip.id, stop.id, 'up')
                         }
                         onMoveDown={() =>
-                          moveItineraryStop(trip.id, stop.id, 'down')
+                          onMoveStop
+                            ? onMoveStop(stop.id, 'down')
+                            : moveItineraryStop(trip.id, stop.id, 'down')
                         }
                         onEdit={() => onOpenEditStop?.(stop)}
                         tripDays={trip.days}
+                        hideExpenseLinks={hideExpenseLinks}
                         readOnly={readOnly}
                         onMoveToDay={(targetDay) =>
-                          moveStopToDay(trip.id, stop.id, targetDay)
+                          onMoveStopToDay
+                            ? onMoveStopToDay(stop.id, targetDay)
+                            : moveStopToDay(trip.id, stop.id, targetDay)
                         }
                         onDelete={() =>
-                          showConfirm({
-                            title: 'Remove itinerary stop?',
-                            description: `Remove "${stop.title}" from ${day.label}? Linked expenses will remain in your ledger.`,
-                            confirmLabel: 'Remove Stop',
-                            variant: 'danger',
-                            onConfirm: () =>
-                              deleteItineraryStop(trip.id, stop.id),
-                          })
+                          onDeleteStop
+                            ? onDeleteStop(stop)
+                            : showConfirm({
+                                title: 'Remove itinerary stop?',
+                                description: `Remove "${stop.title}" from ${day.label}? Linked expenses will remain in your ledger.`,
+                                confirmLabel: 'Remove Stop',
+                                variant: 'danger',
+                                onConfirm: () =>
+                                  deleteItineraryStop(trip.id, stop.id),
+                              })
                         }
                         onLogExpense={() =>
                           openQuickExpense({ tripId: trip.id, stopId: stop.id })
                         }
                         onChangeMode={(mode) =>
-                          updateStopTravelMode(trip.id, stop.id, mode)
+                          onChangeTravelMode
+                            ? onChangeTravelMode(stop.id, mode)
+                            : updateStopTravelMode(trip.id, stop.id, mode)
                         }
                       />
                     ))}
@@ -304,6 +325,7 @@ interface StopCardProps {
   onDelete: () => void;
   onLogExpense: () => void;
   onChangeMode: (mode: TravelMode) => void;
+  hideExpenseLinks?: boolean;
   readOnly?: boolean;
 }
 
@@ -325,6 +347,7 @@ const StopCard: React.FC<StopCardProps> = ({
   onDelete,
   onLogExpense,
   onChangeMode,
+  hideExpenseLinks = false,
   readOnly = false,
 }) => {
   const cat = CATEGORY_META[stop.category];
@@ -442,7 +465,7 @@ const StopCard: React.FC<StopCardProps> = ({
                   Ref: {stop.confirmationCode}
                 </span>
               )}
-              {!readOnly && (
+              {!readOnly && !hideExpenseLinks && (
                 <button
                   type="button"
                   onClick={(e) => {

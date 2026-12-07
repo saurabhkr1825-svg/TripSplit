@@ -19,6 +19,14 @@ export interface GeocodeResponse {
   error?: string;
 }
 
+export interface ReverseGeocodeResponse {
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  error?: string;
+}
+
 export interface RouteLegResult {
   mode: TravelMode;
   geometry: [number, number][]; // [lat, lng][]
@@ -43,8 +51,24 @@ const MODE_SPEED_KMH: Record<TravelMode, number> = {
 };
 
 const geocodeCache = new Map<string, GeocodeResult[]>();
+const reverseGeocodeCache = new Map<string, ReverseGeocodeResponse>();
 const osrmRouteCache = new Map<string, RouteLegResult>();
 let lastNominatimRequestAt = 0;
+
+async function waitForNominatimSlot(signal?: AbortSignal): Promise<boolean> {
+  const now = Date.now();
+  const elapsed = now - lastNominatimRequestAt;
+  if (elapsed < MIN_NOMINATIM_INTERVAL_MS) {
+    await new Promise((resolve) =>
+      setTimeout(resolve, MIN_NOMINATIM_INTERVAL_MS - elapsed)
+    );
+  }
+  if (signal?.aborted) {
+    return false;
+  }
+  lastNominatimRequestAt = Date.now();
+  return true;
+}
 
 export function hasValidCoordinates(
   stop?: Partial<GeoPoint> | null
@@ -149,18 +173,10 @@ export async function searchPlaces(
   }
 
   // Respect Nominatim 1 req/sec rate limit
-  const now = Date.now();
-  const elapsed = now - lastNominatimRequestAt;
-  if (elapsed < MIN_NOMINATIM_INTERVAL_MS) {
-    await new Promise((resolve) =>
-      setTimeout(resolve, MIN_NOMINATIM_INTERVAL_MS - elapsed)
-    );
-  }
-  if (options?.signal?.aborted) {
+  const allowed = await waitForNominatimSlot(options?.signal);
+  if (!allowed) {
     return { results: [] };
   }
-
-  lastNominatimRequestAt = Date.now();
 
   try {
     const url = new URL('https://nominatim.openstreetmap.org/search');
@@ -220,6 +236,123 @@ export async function searchPlaces(
       results: [],
       error:
         'Unable to reach OpenStreetMap location search. You can still enter address and coordinates manually.',
+    };
+  }
+}
+
+/**
+ * Reverse-geocodes WGS84 coordinates via OpenStreetMap Nominatim while sharing the
+ * 1 req/sec rate limiter and preserving clicked coordinates on failure.
+ */
+export async function reverseGeocodeCoords(
+  lat: number,
+  lng: number,
+  options?: { signal?: AbortSignal }
+): Promise<ReverseGeocodeResponse> {
+  if (!hasValidCoordinates({ lat, lng })) {
+    return {
+      name: '',
+      address: '',
+      lat,
+      lng,
+      error: 'Invalid map coordinates selected.',
+    };
+  }
+
+  const fixedLat = Number(lat.toFixed(6));
+  const fixedLng = Number(lng.toFixed(6));
+  const cacheKey = `${fixedLat.toFixed(5)},${fixedLng.toFixed(5)}`;
+  const cached = reverseGeocodeCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const allowed = await waitForNominatimSlot(options?.signal);
+  if (!allowed) {
+    return { name: '', address: '', lat: fixedLat, lng: fixedLng };
+  }
+
+  try {
+    const url = new URL('https://nominatim.openstreetmap.org/reverse');
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('addressdetails', '1');
+    url.searchParams.set('lat', String(fixedLat));
+    url.searchParams.set('lon', String(fixedLng));
+
+    const res = await fetch(url.toString(), {
+      method: 'GET',
+      signal: options?.signal,
+      headers: { Accept: 'application/json' },
+    });
+
+    if (!res.ok) {
+      return {
+        name: '',
+        address: '',
+        lat: fixedLat,
+        lng: fixedLng,
+        error: `Unable to look up address (${res.status}). Coordinates are preserved—enter stop details manually.`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      name?: string;
+      display_name?: string;
+      error?: string;
+      address?: Record<string, string | undefined>;
+    };
+
+    if (data.error || (!data.display_name && !data.name)) {
+      return {
+        name: '',
+        address: '',
+        lat: fixedLat,
+        lng: fixedLng,
+        error:
+          'No address found for this pin. Coordinates are preserved—enter a stop name manually.',
+      };
+    }
+
+    const addrObj = data.address ?? {};
+    const firstDisplayPart = data.display_name
+      ? data.display_name.split(',')[0]?.trim()
+      : '';
+    const shortName =
+      data.name?.trim() ||
+      addrObj.tourism ||
+      addrObj.historic ||
+      addrObj.amenity ||
+      addrObj.leisure ||
+      addrObj.hotel ||
+      addrObj.building ||
+      addrObj.road ||
+      addrObj.neighbourhood ||
+      addrObj.suburb ||
+      addrObj.city ||
+      addrObj.town ||
+      addrObj.village ||
+      firstDisplayPart ||
+      'Selected Stop';
+
+    const result: ReverseGeocodeResponse = {
+      name: shortName,
+      address: data.display_name?.trim() || shortName,
+      lat: fixedLat,
+      lng: fixedLng,
+    };
+    reverseGeocodeCache.set(cacheKey, result);
+    return result;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { name: '', address: '', lat: fixedLat, lng: fixedLng };
+    }
+    return {
+      name: '',
+      address: '',
+      lat: fixedLat,
+      lng: fixedLng,
+      error:
+        'Unable to reach OpenStreetMap reverse geocoding. Coordinates are preserved—enter stop details manually.',
     };
   }
 }
@@ -304,6 +437,7 @@ export async function computeRouteLeg(
 
 export function clearGeoCachesForTesting(): void {
   geocodeCache.clear();
+  reverseGeocodeCache.clear();
   osrmRouteCache.clear();
   lastNominatimRequestAt = 0;
 }

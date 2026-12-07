@@ -3,6 +3,11 @@ import { MapPin, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ItineraryStop, StopCategory, TravelMode, Trip } from '../../types';
 import { GeocodeResult, hasValidCoordinates } from '../../utils/geo';
+import {
+  addMinutesToTimeString,
+  computeStayDurationLabel,
+  parseStayDurationMinutes,
+} from '../../utils/templates';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { LocationSearchInput } from './LocationSearchInput';
@@ -13,6 +18,7 @@ interface AddStopModalProps {
   trip: Trip;
   defaultDayIndex: number;
   editingStop?: ItineraryStop | null;
+  onSaveStop?: (stop: Omit<ItineraryStop, 'id' | 'order'>, editingId?: string) => void;
 }
 
 export const AddStopModal: React.FC<AddStopModalProps> = ({
@@ -21,6 +27,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   trip,
   defaultDayIndex,
   editingStop = null,
+  onSaveStop,
 }) => {
   const { addItineraryStop, updateItineraryStop } = useApp();
   const isEditing = Boolean(editingStop);
@@ -33,6 +40,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   const [lngStr, setLngStr] = useState('');
   const [arrivalTime, setArrivalTime] = useState('10:00');
   const [departureTime, setDepartureTime] = useState('12:00');
+  const [stayDuration, setStayDuration] = useState('2h');
   const [confirmationCode, setConfirmationCode] = useState('');
   const [notes, setNotes] = useState('');
   const [nextMode, setNextMode] = useState<TravelMode>('walk');
@@ -54,6 +62,10 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       );
       setArrivalTime(editingStop.arrivalTime);
       setDepartureTime(editingStop.departureTime);
+      setStayDuration(
+        computeStayDurationLabel(editingStop.arrivalTime, editingStop.departureTime) ||
+          '2h'
+      );
       setConfirmationCode(editingStop.confirmationCode ?? '');
       setNotes(editingStop.notes ?? '');
       setNextMode(editingStop.transitToNext?.mode ?? 'walk');
@@ -70,12 +82,34 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       setLngStr('');
       setArrivalTime('10:00');
       setDepartureTime('12:00');
+      setStayDuration('2h');
       setConfirmationCode('');
       setNotes('');
       setNextMode('walk');
     }
     setError('');
   }, [open, defaultDayIndex, editingStop, trip.days.length]);
+
+  const handleArrivalChange = (val: string) => {
+    setArrivalTime(val);
+    const derived = computeStayDurationLabel(val, departureTime);
+    if (derived) setStayDuration(derived);
+  };
+
+  const handleDepartureChange = (val: string) => {
+    setDepartureTime(val);
+    const derived = computeStayDurationLabel(arrivalTime, val);
+    if (derived) setStayDuration(derived);
+  };
+
+  const handleStayDurationChange = (val: string) => {
+    setStayDuration(val);
+    const mins = parseStayDurationMinutes(val);
+    if (mins !== null) {
+      const updatedDep = addMinutesToTimeString(arrivalTime, mins);
+      if (updatedDep) setDepartureTime(updatedDep);
+    }
+  };
 
   const handleSelectPlace = (place: GeocodeResult) => {
     if (!title.trim()) {
@@ -89,6 +123,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     if (!title.trim()) {
       setError('Please enter a stop or destination name.');
       return;
@@ -116,34 +151,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       parsedLng = Number(lngNum.toFixed(6));
     }
 
-    if (editingStop) {
-      const prevTransit = editingStop.transitToNext;
-      updateItineraryStop(trip.id, editingStop.id, {
-        dayIndex,
-        title: title.trim(),
-        category,
-        address: address.trim() || trip.region,
-        lat: parsedLat,
-        lng: parsedLng,
-        arrivalTime,
-        departureTime,
-        confirmationCode: confirmationCode.trim() || undefined,
-        notes: notes.trim() || undefined,
-        transitToNext: prevTransit
-          ? { ...prevTransit, mode: nextMode }
-          : {
-              mode: nextMode,
-              durationLabel: '~20 min',
-              distanceLabel: '~4.0 km',
-              isEstimate: true,
-              source: 'straight-line',
-            },
-      });
-      onClose();
-      return;
-    }
-
-    addItineraryStop(trip.id, {
+    const payload: Omit<ItineraryStop, 'id' | 'order'> = {
       dayIndex,
       title: title.trim(),
       category,
@@ -154,14 +162,31 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       departureTime,
       confirmationCode: confirmationCode.trim() || undefined,
       notes: notes.trim() || undefined,
-      transitToNext: {
-        mode: nextMode,
-        durationLabel: '~20 min',
-        distanceLabel: '~4.0 km',
-        isEstimate: true,
-        source: 'straight-line',
-      },
-    });
+      transitToNext:
+        editingStop && editingStop.transitToNext
+          ? { ...editingStop.transitToNext, mode: nextMode }
+          : {
+              mode: nextMode,
+              durationLabel: '~20 min',
+              distanceLabel: '~4.0 km',
+              isEstimate: true,
+              source: 'straight-line',
+            },
+    };
+
+    if (onSaveStop) {
+      onSaveStop(payload, editingStop?.id);
+      onClose();
+      return;
+    }
+
+    if (editingStop) {
+      updateItineraryStop(trip.id, editingStop.id, payload);
+      onClose();
+      return;
+    }
+
+    addItineraryStop(trip.id, payload);
 
     onClose();
   };
@@ -331,7 +356,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
             <label
               htmlFor="stop-arr"
@@ -343,7 +368,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
               id="stop-arr"
               type="time"
               value={arrivalTime}
-              onChange={(e) => setArrivalTime(e.target.value)}
+              onChange={(e) => handleArrivalChange(e.target.value)}
               className="w-full h-10 px-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
             />
           </div>
@@ -358,7 +383,23 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
               id="stop-dep"
               type="time"
               value={departureTime}
-              onChange={(e) => setDepartureTime(e.target.value)}
+              onChange={(e) => handleDepartureChange(e.target.value)}
+              className="w-full h-10 px-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="stop-duration"
+              className="block text-xs font-semibold text-[#334155] mb-1.5"
+            >
+              Stay Duration
+            </label>
+            <input
+              id="stop-duration"
+              type="text"
+              value={stayDuration}
+              onChange={(e) => handleStayDurationChange(e.target.value)}
+              placeholder="2h, 90m"
               className="w-full h-10 px-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
             />
           </div>

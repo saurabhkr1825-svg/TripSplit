@@ -8,13 +8,18 @@ import {
   Popup,
   TileLayer,
   useMap,
+  useMapEvents,
 } from 'react-leaflet';
 import {
   AlertTriangle,
+  Crosshair,
   LocateFixed,
   Maximize2,
   Minimize2,
   Navigation,
+  Pencil,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { ItineraryStop, TravelMode, Trip } from '../../types';
 import {
@@ -78,6 +83,28 @@ function createStopIcon(
   });
 }
 
+function createDraftPinIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'tripsplit-draft-pin',
+    html: `<div style="width:32px;height:32px;border-radius:9999px;background:#F0523A;color:#fff;border:3px solid #fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;font-family:Inter,sans-serif;box-shadow:0 0 0 6px rgba(240,82,58,0.28),0 4px 10px rgba(15,23,42,0.28);">+</div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
+}
+
+const MapClickHandler: React.FC<{
+  selectionMode: boolean;
+  onMapClick?: (lat: number, lng: number) => void;
+}> = ({ selectionMode, onMapClick }) => {
+  useMapEvents({
+    click(e) {
+      if (!selectionMode || !onMapClick) return;
+      onMapClick(e.latlng.lat, e.latlng.lng);
+    },
+  });
+  return null;
+};
+
 const MapViewportController: React.FC<{
   stops: PinnedStop[];
   activeStop: PinnedStop | null;
@@ -125,6 +152,13 @@ interface InteractiveRouteMapProps {
   selectedDayIndex: number | 'all';
   activeStopId: string | null;
   onSelectStop: (stopId: string) => void;
+  selectionMode?: boolean;
+  draftPin?: { lat: number; lng: number; label?: string } | null;
+  onMapClick?: (lat: number, lng: number) => void;
+  onCancelSelection?: () => void;
+  onEditStop?: (stop: ItineraryStop) => void;
+  onDeleteStop?: (stop: ItineraryStop) => void;
+  compactHeight?: boolean;
 }
 
 export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
@@ -132,6 +166,13 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
   selectedDayIndex,
   activeStopId,
   onSelectStop,
+  selectionMode = false,
+  draftPin = null,
+  onMapClick,
+  onCancelSelection,
+  onEditStop,
+  onDeleteStop,
+  compactHeight = false,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [fitNonce, setFitNonce] = useState(0);
@@ -240,20 +281,45 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
 
   return (
     <div
-      className={`bg-white rounded-2xl border border-[#E2E8F0] overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${
-        expanded ? 'h-[580px]' : 'h-[400px] lg:h-[540px]'
+      className={`bg-white rounded-2xl border overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${
+        selectionMode
+          ? 'border-[#3B5BDB] ring-2 ring-[#EDF2FF]'
+          : 'border-[#E2E8F0]'
+      } ${
+        expanded
+          ? 'h-[580px]'
+          : compactHeight
+          ? 'h-[340px] sm:h-[380px]'
+          : 'h-[400px] lg:h-[540px]'
       }`}
     >
       {/* Map Header */}
       <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between gap-2 bg-white">
         <div className="flex items-center gap-2 min-w-0">
-          <Navigation className="h-4 w-4 text-[#3B5BDB] shrink-0" />
+          {selectionMode ? (
+            <Crosshair className="h-4 w-4 text-[#F0523A] shrink-0" />
+          ) : (
+            <Navigation className="h-4 w-4 text-[#3B5BDB] shrink-0" />
+          )}
           <span className="text-xs font-semibold text-[#0F172A] truncate">
-            Route Map · {pinnedStops.length} pinned
-            {unpinnedCount > 0 ? ` (${unpinnedCount} unpinned)` : ''}
+            {selectionMode
+              ? 'Map Selection Mode · Click map to place stop'
+              : `Route Map · ${pinnedStops.length} pinned${
+                  unpinnedCount > 0 ? ` (${unpinnedCount} unpinned)` : ''
+                }`}
           </span>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {selectionMode && onCancelSelection && (
+            <button
+              type="button"
+              onClick={onCancelSelection}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-[#E2E8F0] bg-[#FFF1F2] text-[#E11D48] hover:bg-[#FFE4E6] text-[11px] font-semibold cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+              Done Picking
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setFitNonce((n) => n + 1)}
@@ -280,7 +346,11 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
       </div>
 
       {/* Real Geographical Map Canvas */}
-      <div className="relative flex-1 bg-[#EFF4F9] overflow-hidden">
+      <div
+        className={`relative flex-1 bg-[#EFF4F9] overflow-hidden ${
+          selectionMode ? '[&_.leaflet-container]:!cursor-crosshair' : ''
+        }`}
+      >
         <MapContainer
           center={initialCenter}
           zoom={pinnedStops.length === 1 ? 13 : 5}
@@ -301,6 +371,11 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
             activeStop={activePinnedStop}
             fitNonce={fitNonce}
             expanded={expanded}
+          />
+
+          <MapClickHandler
+            selectionMode={selectionMode}
+            onMapClick={onMapClick}
           />
 
           {/* Consecutive Route Lines */}
@@ -357,11 +432,41 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
               </Marker>
             );
           })}
+          {/* Temporary Draft Selection Marker */}
+          {draftPin && hasValidCoordinates(draftPin) && (
+            <Marker
+              position={[draftPin.lat, draftPin.lng]}
+              icon={createDraftPinIcon()}
+            >
+              <Popup>
+                <div className="text-xs space-y-0.5">
+                  <p className="font-bold text-[#F0523A]">
+                    {draftPin.label || 'Selected Location'}
+                  </p>
+                  <p className="font-mono text-[11px] text-[#64748B]">
+                    {draftPin.lat.toFixed(5)}, {draftPin.lng.toFixed(5)}
+                  </p>
+                </div>
+              </Popup>
+            </Marker>
+          )}
         </MapContainer>
+
+        {/* Selection Mode Instruction Pill */}
+        {selectionMode && (
+          <div className="absolute top-3 left-3 z-[401] bg-[#0F172A]/90 text-white rounded-lg px-3 py-1.5 text-[11px] font-medium shadow-sm flex items-center gap-2 pointer-events-none">
+            <Crosshair className="h-3.5 w-3.5 text-[#F0523A] shrink-0" />
+            <span>
+              {draftPin
+                ? 'Pin placed — configure stop below or click elsewhere to move pin'
+                : 'Click anywhere on the map to drop a stop pin'}
+            </span>
+          </div>
+        )}
 
         {/* Tile Offline Notice */}
         {tileError && (
-          <div className="absolute top-3 left-3 right-3 z-[400] bg-white/95 border border-[#FDE68A] rounded-lg px-3 py-1.5 flex items-center gap-2 text-[11px] text-[#92400E] shadow-xs">
+          <div className="absolute top-12 left-3 right-3 z-[400] bg-white/95 border border-[#FDE68A] rounded-lg px-3 py-1.5 flex items-center gap-2 text-[11px] text-[#92400E] shadow-xs">
             <AlertTriangle className="h-3.5 w-3.5 text-[#D97706] shrink-0" />
             <span>
               Map tiles temporarily unavailable — itinerary pins &amp; route estimates remain active.
@@ -370,14 +475,18 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         )}
 
         {/* Empty Coordinates Overlay */}
-        {pinnedStops.length === 0 && (
-          <div className="absolute inset-0 z-[400] bg-white/85 flex items-center justify-center p-6 text-center pointer-events-none">
+        {pinnedStops.length === 0 && !draftPin && (
+          <div className="absolute inset-0 z-[400] bg-white/70 flex items-center justify-center p-6 text-center pointer-events-none">
             <div className="max-w-xs space-y-1.5">
               <p className="text-sm font-bold text-[#0F172A]">
-                No pinned stops to display yet
+                {selectionMode
+                  ? 'Click anywhere on the map to add your first stop'
+                  : 'No pinned stops to display yet'}
               </p>
               <p className="text-xs text-[#64748B]">
-                Add a stop with OpenStreetMap search or edit an existing stop to attach latitude &amp; longitude coordinates.
+                {selectionMode
+                  ? 'Clicking a location drops a temporary pin and automatically looks up the place name and address.'
+                  : 'Use "Add Stop on Map", search via OpenStreetMap, or enter latitude & longitude coordinates.'}
               </p>
             </div>
           </div>
@@ -426,11 +535,33 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
                   </p>
                 </div>
               </div>
-              {activeVisibleStop.confirmationCode && (
-                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#475569] shrink-0">
-                  {activeVisibleStop.confirmationCode}
-                </span>
-              )}
+              <div className="flex items-center gap-1 shrink-0">
+                {activeVisibleStop.confirmationCode && (
+                  <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#475569] shrink-0">
+                    {activeVisibleStop.confirmationCode}
+                  </span>
+                )}
+                {onEditStop && (
+                  <button
+                    type="button"
+                    onClick={() => onEditStop(activeVisibleStop)}
+                    aria-label={`Edit selected marker ${activeVisibleStop.title}`}
+                    className="p-1 rounded-md text-[#475569] hover:bg-[#EDF2FF] hover:text-[#3B5BDB] cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onDeleteStop && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteStop(activeVisibleStop)}
+                    aria-label={`Remove selected marker ${activeVisibleStop.title}`}
+                    className="p-1 rounded-md text-[#475569] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
             <p className="text-[11px] text-[#475569] mt-1.5 truncate">
               {activeVisibleStop.address}

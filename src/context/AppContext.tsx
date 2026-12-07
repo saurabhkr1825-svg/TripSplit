@@ -2189,7 +2189,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         const newStop: ItineraryStop = {
           ...stop,
-          id: `stop-${Date.now()}`,
+          id: `stop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           order: existingDayStops.length,
         };
         nextStopsSnapshot = recalculateStopEstimates([...t.stops, newStop]);

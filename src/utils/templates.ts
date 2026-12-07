@@ -56,6 +56,56 @@ export function computeStayDurationLabel(
   return `${hrs}h ${mins}m`;
 }
 
+/**
+ * Parses stay duration expressions like "90", "90m", "2h", "1.5h", or "1h 30m" into total minutes.
+ */
+export function parseStayDurationMinutes(raw: string): number | null {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+
+  const comboMatch = /^(\d+)\s*h(?:\s*(\d+)\s*m?)?$/.exec(trimmed);
+  if (comboMatch) {
+    const hrs = Number(comboMatch[1]);
+    const mins = comboMatch[2] ? Number(comboMatch[2]) : 0;
+    const total = hrs * 60 + mins;
+    return total > 0 && total <= 24 * 60 ? total : null;
+  }
+
+  const decimalHoursMatch = /^(\d+(?:\.\d+)?)\s*h$/.exec(trimmed);
+  if (decimalHoursMatch) {
+    const total = Math.round(Number(decimalHoursMatch[1]) * 60);
+    return total > 0 && total <= 24 * 60 ? total : null;
+  }
+
+  const minsMatch = /^(\d+)\s*m(?:in(?:s)?)?$/.exec(trimmed);
+  if (minsMatch) {
+    const total = Number(minsMatch[1]);
+    return total > 0 && total <= 24 * 60 ? total : null;
+  }
+
+  if (/^\d+$/.test(trimmed)) {
+    const total = Number(trimmed);
+    return total > 0 && total <= 24 * 60 ? total : null;
+  }
+
+  return null;
+}
+
+/**
+ * Adds a positive number of minutes to an HH:MM string, wrapping cleanly within a 24h clock.
+ */
+export function addMinutesToTimeString(timeStr: string, minutesToAdd: number): string | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!m || !Number.isFinite(minutesToAdd) || minutesToAdd <= 0) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  const total = (h * 60 + min + Math.round(minutesToAdd)) % (24 * 60);
+  const outH = String(Math.floor(total / 60)).padStart(2, '0');
+  const outM = String(total % 60).padStart(2, '0');
+  return `${outH}:${outM}`;
+}
+
 export function mapMapThemeToCategory(mapTheme: Trip['mapTheme']): string {
   if (mapTheme === 'coastal') return 'Coastal';
   if (mapTheme === 'metro') return 'City & Rail';

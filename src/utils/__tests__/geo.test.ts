@@ -8,6 +8,7 @@ import {
   hasValidCoordinates,
   haversineDistanceKm,
   migrateStopsWithSeedGeo,
+  reverseGeocodeCoords,
   searchPlaces,
 } from '../geo';
 import { ItineraryStop } from '../../types';
@@ -203,5 +204,70 @@ describe('geo utilities, Nominatim geocoding & OSRM routing', () => {
     expect(migrated[0].lng).toBe(12.2389);
     expect(migrated[1].lat).toBeUndefined();
     expect(migrated[1].lng).toBeUndefined();
+  });
+
+  it('reverse geocodes map coordinates via Nominatim, caches results, and retains coords on failure', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        name: 'Hawa Mahal',
+        display_name:
+          'Hawa Mahal, Badi Choupad, Pink City, Jaipur, Rajasthan, India',
+        address: {
+          tourism: 'Hawa Mahal',
+          city: 'Jaipur',
+          state: 'Rajasthan',
+          country: 'India',
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res1 = await reverseGeocodeCoords(26.92393612, 75.82674434);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const calledUrl = String(fetchMock.mock.calls[0][0]);
+    expect(calledUrl).toContain('nominatim.openstreetmap.org/reverse');
+    expect(calledUrl).toContain('lat=26.923936');
+    expect(calledUrl).toContain('lon=75.826744');
+    expect(res1).toMatchObject({
+      name: 'Hawa Mahal',
+      address: 'Hawa Mahal, Badi Choupad, Pink City, Jaipur, Rajasthan, India',
+      lat: 26.923936,
+      lng: 75.826744,
+    });
+    expect(res1.error).toBeUndefined();
+
+    // Cached second call skips network
+    const res2 = await reverseGeocodeCoords(26.923936, 75.826744);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(res2).toEqual(res1);
+
+    // Invalid coordinates short-circuit cleanly
+    const invalidRes = await reverseGeocodeCoords(95, 75.8);
+    expect(invalidRes.error).toMatch(/Invalid map coordinates/i);
+
+    // HTTP failure retains clicked coordinates for manual entry
+    clearGeoCachesForTesting();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 503 })
+    );
+    const failRes = await reverseGeocodeCoords(26.449895, 74.639916);
+    expect(failRes.name).toBe('');
+    expect(failRes.address).toBe('');
+    expect(failRes.lat).toBe(26.449895);
+    expect(failRes.lng).toBe(74.639916);
+    expect(failRes.error).toMatch(/Coordinates are preserved/i);
+
+    // Network offline error retains coordinates cleanly too
+    clearGeoCachesForTesting();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new Error('Network down'))
+    );
+    const netErr = await reverseGeocodeCoords(24.576442, 73.683511);
+    expect(netErr.lat).toBe(24.576442);
+    expect(netErr.lng).toBe(73.683511);
+    expect(netErr.error).toMatch(/Unable to reach OpenStreetMap/i);
   });
 });
