@@ -12,9 +12,11 @@ import {
 import { MemoryRouter } from 'react-router-dom';
 import { SupabaseClient } from '@supabase/supabase-js';
 import {
+  getSupabaseClient,
   setProductionModeForTesting,
   setSupabaseClientForTesting,
   setSupabaseConfigOverrideForTesting,
+  validateSupabaseConfig,
 } from '../lib/supabase';
 import { AppProvider, useApp } from '../context/AppContext';
 import { AppRoutes } from '../App';
@@ -1980,5 +1982,90 @@ describe('Production data rules, isolation & demo reset guardrails', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/Amalfi Coast & Rome/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Welcome back, Bob/i)).toBeInTheDocument();
+  });
+
+  it('normalizes Supabase service subpaths like /rest/v1 so signInWithPassword hits /auth/v1/token instead of /rest/v1/auth/v1/token, and rejects invalid paths/dashboard URLs', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // 1. /rest/v1 and wrapped quotes are normalized to root origin
+    const restStatus = validateSupabaseConfig(
+      '"https://fsssixsaqpoqqexzbitj.supabase.co/rest/v1/"',
+      '"sb_publishable_test_key"'
+    );
+    expect(restStatus.configured).toBe(true);
+    expect(restStatus.url).toBe('https://fsssixsaqpoqqexzbitj.supabase.co');
+    expect(restStatus.anonKey).toBe('sb_publishable_test_key');
+
+    const authStatus = validateSupabaseConfig(
+      'https://fsssixsaqpoqqexzbitj.supabase.co/auth/v1',
+      'sb_publishable_test_key'
+    );
+    expect(authStatus.configured).toBe(true);
+    expect(authStatus.url).toBe('https://fsssixsaqpoqqexzbitj.supabase.co');
+
+    // 2. Real SupabaseClient initialized with /rest/v1 override requests /auth/v1/token (never /rest/v1/auth/v1/token)
+    setSupabaseClientForTesting(null);
+    setSupabaseConfigOverrideForTesting({
+      url: 'https://fsssixsaqpoqqexzbitj.supabase.co/rest/v1',
+      anonKey: 'sb_publishable_test_key',
+    });
+
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const reqUrl = typeof input === 'string' ? input : input.toString();
+        requestedUrls.push(reqUrl);
+        return new Response(
+          JSON.stringify({
+            access_token: 'mock-jwt',
+            token_type: 'bearer',
+            expires_in: 3600,
+            refresh_token: 'mock-refresh',
+            user: { id: 'u-1', email: 'traveler@example.com' },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      });
+
+    const realClient = getSupabaseClient();
+    expect(realClient).not.toBeNull();
+    await realClient!.auth.signInWithPassword({
+      email: 'traveler@example.com',
+      password: 'password123',
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(requestedUrls[0]).toBe(
+      'https://fsssixsaqpoqqexzbitj.supabase.co/auth/v1/token?grant_type=password'
+    );
+    expect(requestedUrls[0]).not.toContain('/rest/v1/auth/v1');
+
+    // 3. Reject dashboard URLs, arbitrary paths, and query parameters cleanly
+    const dashboardStatus = validateSupabaseConfig(
+      'https://supabase.com/dashboard/project/fsssixsaqpoqqexzbitj',
+      'sb_publishable_test_key'
+    );
+    expect(dashboardStatus.configured).toBe(false);
+    expect(dashboardStatus.error).toMatch(/dashboard URL/i);
+
+    const arbitraryPathStatus = validateSupabaseConfig(
+      'https://fsssixsaqpoqqexzbitj.supabase.co/custom/bad/path',
+      'sb_publishable_test_key'
+    );
+    expect(arbitraryPathStatus.configured).toBe(false);
+    expect(arbitraryPathStatus.error).toMatch(/root project URL/i);
+
+    const queryStatus = validateSupabaseConfig(
+      'https://fsssixsaqpoqqexzbitj.supabase.co?foo=bar',
+      'sb_publishable_test_key'
+    );
+    expect(queryStatus.configured).toBe(false);
+    expect(queryStatus.error).toMatch(/query parameters/i);
+
+    warnSpy.mockRestore();
   });
 });

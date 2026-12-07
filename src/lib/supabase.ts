@@ -16,25 +16,44 @@ const PLACEHOLDER_PATTERNS = [
   'changeme',
 ];
 
+const KNOWN_SUPABASE_SUBPATHS = [
+  '/rest/v1',
+  '/rest',
+  '/auth/v1',
+  '/auth',
+  '/realtime/v1',
+  '/realtime',
+  '/storage/v1',
+  '/storage',
+  '/functions/v1',
+  '/functions',
+  '/graphql/v1',
+];
+
 let client: SupabaseClient | null = null;
 let injectedTestClient: SupabaseClient | null = null;
 let productionOverrideForTesting: boolean | null = null;
 let configOverrideForTesting: { url?: string; anonKey?: string } | null = null;
 
+function stripWrappingQuotes(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return value.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 function readRawEnvConfig(): { url: string | undefined; anonKey: string | undefined } {
   if (configOverrideForTesting !== null) {
     return {
-      url: configOverrideForTesting.url?.trim(),
-      anonKey: configOverrideForTesting.anonKey?.trim(),
+      url: stripWrappingQuotes(configOverrideForTesting.url),
+      anonKey: stripWrappingQuotes(configOverrideForTesting.anonKey),
     };
   }
-  const url = (
+  const url = stripWrappingQuotes(
     import.meta.env.VITE_SUPABASE_URL as string | undefined
-  )?.trim();
-  const anonKey = (
+  );
+  const anonKey = stripWrappingQuotes(
     (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
-    (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)
-  )?.trim();
+      (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)
+  );
   return { url, anonKey };
 }
 
@@ -47,8 +66,8 @@ export function validateSupabaseConfig(
   url: string | undefined,
   anonKey: string | undefined
 ): SupabaseConfigStatus {
-  const cleanUrl = url?.trim();
-  const cleanKey = anonKey?.trim();
+  const cleanUrl = stripWrappingQuotes(url);
+  const cleanKey = stripWrappingQuotes(anonKey);
 
   if (!cleanUrl || !cleanKey) {
     return {
@@ -70,20 +89,9 @@ export function validateSupabaseConfig(
     };
   }
 
+  let parsed: URL;
   try {
-    const parsed = new URL(cleanUrl);
-    const isLocalHttp =
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-    if (parsed.protocol !== 'https:' && !isLocalHttp) {
-      return {
-        configured: false,
-        url: cleanUrl,
-        anonKey: cleanKey,
-        error:
-          'Invalid VITE_SUPABASE_URL protocol. Expected an https:// Supabase project URL.',
-      };
-    }
+    parsed = new URL(cleanUrl);
   } catch {
     return {
       configured: false,
@@ -94,9 +102,68 @@ export function validateSupabaseConfig(
     };
   }
 
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (parsed.protocol !== 'https:' && !isLocalHttp) {
+    return {
+      configured: false,
+      url: cleanUrl,
+      anonKey: cleanKey,
+      error:
+        'Invalid VITE_SUPABASE_URL protocol. Expected an https:// Supabase project URL.',
+    };
+  }
+
+  if (
+    parsed.hostname === 'supabase.com' ||
+    parsed.hostname.endsWith('.supabase.com')
+  ) {
+    return {
+      configured: false,
+      url: cleanUrl,
+      anonKey: cleanKey,
+      error:
+        'Invalid VITE_SUPABASE_URL: use your Supabase API URL (https://<project-ref>.supabase.co), not a supabase.com dashboard URL.',
+    };
+  }
+
+  if (parsed.search || parsed.hash) {
+    return {
+      configured: false,
+      url: cleanUrl,
+      anonKey: cleanKey,
+      error:
+        'Invalid VITE_SUPABASE_URL: remove query parameters and hash fragments from the root project URL.',
+    };
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+  const isRootPath = normalizedPath === '/';
+  const isKnownServiceSubpath = KNOWN_SUPABASE_SUBPATHS.some(
+    (prefix) =>
+      normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`)
+  );
+
+  if (!isRootPath && !isKnownServiceSubpath) {
+    return {
+      configured: false,
+      url: cleanUrl,
+      anonKey: cleanKey,
+      error:
+        'Invalid VITE_SUPABASE_URL path. Configure only the root project URL (e.g. https://<project-ref>.supabase.co) without extra path segments.',
+    };
+  }
+
+  if (isKnownServiceSubpath) {
+    console.warn(
+      'VITE_SUPABASE_URL included a Supabase service subpath and was normalized to the root project origin.'
+    );
+  }
+
   return {
     configured: true,
-    url: cleanUrl,
+    url: parsed.origin,
     anonKey: cleanKey,
     error: null,
   };
