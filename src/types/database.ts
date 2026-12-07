@@ -11,6 +11,8 @@ import {
   SettlementStatus,
   SplitType,
   StopCategory,
+  TemplateReusableLogisticsItem,
+  TemplateVisibility,
   TransitSegment,
   TravelLogistics,
   Trip,
@@ -19,6 +21,8 @@ import {
   TripMemberRole,
   TripMemberStatus,
   TripStatus,
+  TripTemplate,
+  TripTemplateStop,
 } from './index';
 import { fromMinorUnits } from '../utils/currency';
 
@@ -370,5 +374,95 @@ export function mapDbActivityToActivity(row: DbActivityLogRow): ActivityItem {
         ? fromMinorUnits(row.amount_minor, row.currency)
         : undefined,
     currency: row.currency ?? undefined,
+  };
+}
+
+export interface DbTripTemplateRow {
+  id: string;
+  owner_id: string;
+  source_trip_id: string | null;
+  name: string;
+  description: string;
+  destination: string;
+  category: string;
+  map_theme: Trip['mapTheme'];
+  base_currency: CurrencyCode;
+  estimated_budget_minor: number | null;
+  duration_days: number;
+  visibility: TemplateVisibility;
+  days_meta: { label: string; summary: string }[];
+  reusable_logistics: TemplateReusableLogisticsItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DbTripTemplateStopRow {
+  id: string;
+  template_id: string;
+  name: string;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  day_number: number;
+  sort_order: number;
+  arrival_time: string;
+  departure_time: string;
+  stay_duration: string;
+  notes: string | null;
+  category: StopCategory;
+  transit_to_next: TransitSegment | null;
+}
+
+export function mapDbTemplateStopToStop(
+  row: DbTripTemplateStopRow
+): TripTemplateStop {
+  return {
+    id: row.id,
+    templateId: row.template_id,
+    dayNumber: row.day_number,
+    order: row.sort_order,
+    name: row.name,
+    category: row.category,
+    address: row.address,
+    arrivalTime: row.arrival_time,
+    departureTime: row.departure_time,
+    stayDuration: row.stay_duration ?? '',
+    notes: row.notes ?? undefined,
+    lat: row.latitude ?? undefined,
+    lng: row.longitude ?? undefined,
+    transitToNext: row.transit_to_next ?? undefined,
+  };
+}
+
+export function mapDbTemplateToTemplate(
+  row: DbTripTemplateRow,
+  stops: TripTemplateStop[]
+): TripTemplate {
+  return {
+    id: row.id,
+    ownerId: row.owner_id,
+    sourceTripId: row.source_trip_id,
+    name: row.name,
+    description: row.description,
+    destination: row.destination,
+    category: row.category,
+    mapTheme: row.map_theme,
+    baseCurrency: row.base_currency,
+    estimatedBudget:
+      row.estimated_budget_minor !== null &&
+      row.estimated_budget_minor !== undefined
+        ? fromMinorUnits(row.estimated_budget_minor, row.base_currency)
+        : null,
+    durationDays: row.duration_days,
+    visibility: row.visibility,
+    daysMeta: Array.isArray(row.days_meta) ? row.days_meta : [],
+    reusableLogistics: Array.isArray(row.reusable_logistics)
+      ? row.reusable_logistics
+      : [],
+    stops: [...stops].sort(
+      (a, b) => a.dayNumber - b.dayNumber || a.order - b.order
+    ),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }

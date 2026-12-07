@@ -59,8 +59,9 @@ interface ItineraryTimelineProps {
   onSelectDay: (day: number | 'all') => void;
   activeStopId: string | null;
   onSelectStop: (stopId: string) => void;
-  onOpenAddStop: (dayIndex?: number) => void;
-  onOpenEditStop: (stop: ItineraryStop) => void;
+  onOpenAddStop?: (dayIndex?: number) => void;
+  onOpenEditStop?: (stop: ItineraryStop) => void;
+  readOnly?: boolean;
 }
 
 export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
@@ -71,6 +72,7 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
   onSelectStop,
   onOpenAddStop,
   onOpenEditStop,
+  readOnly = false,
 }) => {
   const {
     expenses,
@@ -136,16 +138,18 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
           })}
         </div>
 
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() =>
-            onOpenAddStop(selectedDayIndex === 'all' ? 0 : selectedDayIndex)
-          }
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add Stop
-        </Button>
+        {!readOnly && onOpenAddStop && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              onOpenAddStop(selectedDayIndex === 'all' ? 0 : selectedDayIndex)
+            }
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Stop
+          </Button>
+        )}
       </div>
 
       {/* Day Sections */}
@@ -153,9 +157,15 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
         <EmptyState
           icon={<MapPin className="h-5 w-5" />}
           title="No itinerary stops yet"
-          description="Add your first hotel, flight, restaurant, or landmark to build a collaborative route."
-          actionLabel="Add First Stop"
-          onAction={() => onOpenAddStop(0)}
+          description={
+            readOnly
+              ? 'This template has no saved stops yet.'
+              : 'Add your first hotel, flight, restaurant, or landmark to build a collaborative route.'
+          }
+          actionLabel={!readOnly && onOpenAddStop ? 'Add First Stop' : undefined}
+          onAction={
+            !readOnly && onOpenAddStop ? () => onOpenAddStop(0) : undefined
+          }
         />
       ) : (
         <div className="space-y-6">
@@ -175,35 +185,49 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
                     />
                     <div className="min-w-0">
                       <h3 className="text-sm font-bold text-[#0F172A] truncate">
-                        {day.label} ·{' '}
-                        <span className="font-medium text-[#64748B]">
-                          {day.date}
-                        </span>
+                        {day.label}
+                        {!readOnly && (
+                          <>
+                            {' '}
+                            ·{' '}
+                            <span className="font-medium text-[#64748B]">
+                              {day.date}
+                            </span>
+                          </>
+                        )}
                       </h3>
                       <p className="text-xs text-[#64748B] truncate">
                         {day.summary}
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenAddStop(day.index)}
-                    className="text-xs font-semibold text-[#3B5BDB] hover:underline shrink-0 cursor-pointer"
-                  >
-                    + Stop
-                  </button>
+                  {!readOnly && onOpenAddStop && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAddStop(day.index)}
+                      className="text-xs font-semibold text-[#3B5BDB] hover:underline shrink-0 cursor-pointer"
+                    >
+                      + Stop
+                    </button>
+                  )}
                 </div>
 
                 {dayStops.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-white px-4 py-5 text-center text-xs text-[#64748B]">
-                    Free day —{' '}
-                    <button
-                      type="button"
-                      onClick={() => onOpenAddStop(day.index)}
-                      className="text-[#3B5BDB] font-semibold hover:underline cursor-pointer"
-                    >
-                      add a stop
-                    </button>
+                    {readOnly || !onOpenAddStop ? (
+                      'Free day — no stops planned'
+                    ) : (
+                      <>
+                        Free day —{' '}
+                        <button
+                          type="button"
+                          onClick={() => onOpenAddStop(day.index)}
+                          className="text-[#3B5BDB] font-semibold hover:underline cursor-pointer"
+                        >
+                          add a stop
+                        </button>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -227,8 +251,9 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
                         onMoveDown={() =>
                           moveItineraryStop(trip.id, stop.id, 'down')
                         }
-                        onEdit={() => onOpenEditStop(stop)}
+                        onEdit={() => onOpenEditStop?.(stop)}
                         tripDays={trip.days}
+                        readOnly={readOnly}
                         onMoveToDay={(targetDay) =>
                           moveStopToDay(trip.id, stop.id, targetDay)
                         }
@@ -279,6 +304,7 @@ interface StopCardProps {
   onDelete: () => void;
   onLogExpense: () => void;
   onChangeMode: (mode: TravelMode) => void;
+  readOnly?: boolean;
 }
 
 const StopCard: React.FC<StopCardProps> = ({
@@ -299,6 +325,7 @@ const StopCard: React.FC<StopCardProps> = ({
   onDelete,
   onLogExpense,
   onChangeMode,
+  readOnly = false,
 }) => {
   const cat = CATEGORY_META[stop.category];
   const CatIcon = cat.icon;
@@ -347,6 +374,7 @@ const StopCard: React.FC<StopCardProps> = ({
               </div>
 
               {/* Stop Controls */}
+              {!readOnly && (
               <div
                 className="flex items-center gap-0.5 shrink-0 transition-opacity"
                 onClick={(e) => e.stopPropagation()}
@@ -400,6 +428,7 @@ const StopCard: React.FC<StopCardProps> = ({
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
+              )}
             </div>
 
             {/* Timing & Confirmation */}
@@ -408,24 +437,26 @@ const StopCard: React.FC<StopCardProps> = ({
                 <Clock className="h-3 w-3 text-[#94A3B8]" />
                 {stop.arrivalTime} – {stop.departureTime}
               </span>
-              {stop.confirmationCode && (
+              {!readOnly && stop.confirmationCode && (
                 <span className="font-mono text-[11px] bg-[#F1F5F9] text-[#334155] px-1.5 py-0.5 rounded">
                   Ref: {stop.confirmationCode}
                 </span>
               )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onLogExpense();
-                }}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3B5BDB] hover:underline cursor-pointer"
-              >
-                <Receipt className="h-3 w-3" />
-                {linkedTotal > 0
-                  ? `${formatCurrency(linkedTotal, tripCurrency)} logged`
-                  : 'Log expense'}
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onLogExpense();
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3B5BDB] hover:underline cursor-pointer"
+                >
+                  <Receipt className="h-3 w-3" />
+                  {linkedTotal > 0
+                    ? `${formatCurrency(linkedTotal, tripCurrency)} logged`
+                    : 'Log expense'}
+                </button>
+              )}
             </div>
 
             {stop.notes && (
@@ -474,18 +505,20 @@ const StopCard: React.FC<StopCardProps> = ({
             })()}
           </div>
 
-          <select
-            aria-label="Travel mode to next stop"
-            value={stop.transitToNext.mode}
-            onChange={(e) => onChangeMode(e.target.value as TravelMode)}
-            className="text-[11px] bg-white border border-[#E2E8F0] rounded-md px-1.5 py-0.5 text-[#475569] cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#3B5BDB]"
-          >
-            {TRAVEL_MODES.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+          {!readOnly && (
+            <select
+              aria-label="Travel mode to next stop"
+              value={stop.transitToNext.mode}
+              onChange={(e) => onChangeMode(e.target.value as TravelMode)}
+              className="text-[11px] bg-white border border-[#E2E8F0] rounded-md px-1.5 py-0.5 text-[#475569] cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#3B5BDB]"
+            >
+              {TRAVEL_MODES.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
     </div>

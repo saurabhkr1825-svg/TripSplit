@@ -244,3 +244,67 @@ export interface ToastMessage {
   undoLabel?: string;
   onUndo?: () => void;
 }
+
+export type TemplateVisibility = 'private' | 'public';
+
+export interface TemplateReusableLogisticsItem {
+  type: TravelLogistics['type'];
+  direction: TravelLogistics['direction'];
+  title: string;
+  provider: string;
+  origin?: string;
+  destination?: string;
+}
+
+export interface TripTemplateStop {
+  id: string;
+  templateId: string;
+  dayNumber: number; // 1-based
+  order: number; // 0-based within day
+  name: string;
+  category: StopCategory;
+  address: string;
+  arrivalTime: string;
+  departureTime: string;
+  stayDuration: string;
+  notes?: string;
+  lat?: number;
+  lng?: number;
+  transitToNext?: TransitSegment;
+}
+
+export interface TripTemplate {
+  id: string;
+  ownerId: string;
+  sourceTripId?: string | null;
+  name: string;
+  description: string;
+  destination: string;
+  category: string;
+  mapTheme: Trip['mapTheme'];
+  baseCurrency: CurrencyCode;
+  estimatedBudget?: number | null;
+  durationDays: number;
+  visibility: TemplateVisibility;
+  daysMeta: { label: string; summary: string }[];
+  reusableLogistics: TemplateReusableLogisticsItem[];
+  stops: TripTemplateStop[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TripTemplateDraft {
+  sourceTripId?: string | null;
+  name: string;
+  description: string;
+  destination: string;
+  category: string;
+  mapTheme: Trip['mapTheme'];
+  baseCurrency: CurrencyCode;
+  estimatedBudget?: number | null;
+  durationDays: number;
+  visibility: TemplateVisibility;
+  daysMeta: { label: string; summary: string }[];
+  reusableLogistics: TemplateReusableLogisticsItem[];
+  stops: Omit<TripTemplateStop, 'id' | 'templateId'>[];
+}

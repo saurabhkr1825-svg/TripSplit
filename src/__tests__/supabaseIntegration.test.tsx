@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { SupabaseClient } from '@supabase/supabase-js';
@@ -39,7 +40,15 @@ import {
   deleteExpenseInDb,
   deleteSettlementInDb,
 } from '../services/expenseRepository';
+import {
+  createCustomTemplateInDb,
+  createTripFromTemplateInDb,
+  deleteCustomTemplateInDb,
+  fetchCustomTemplatesFromDb,
+  updateCustomTemplateInDb,
+} from '../services/templateRepository';
 import { subscribeToWorkspaceRealtime } from '../services/realtimeService';
+import { insertStopInDb } from '../services/tripRepository';
 import { importLocalTripsToSupabase } from '../services/migrationService';
 import { calculateMemberBalances } from '../utils/settlements';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
@@ -76,6 +85,8 @@ class MockSupabaseHarness {
     expense_splits: [],
     settlements: [],
     activity_logs: [],
+    trip_templates: [],
+    trip_template_stops: [],
   };
 
   nextId(prefix: string): string {
@@ -193,6 +204,13 @@ class MockSupabaseHarness {
         }
         if (table === 'trips') return self.isMember(String(row.id), uid);
         if (table === 'trip_invites') return self.isAdmin(String(row.trip_id), uid);
+        if (table === 'trip_templates') {
+          return row.owner_id === uid || row.visibility === 'public';
+        }
+        if (table === 'trip_template_stops') {
+          const tpl = self.db.trip_templates.find((t) => t.id === row.template_id);
+          return Boolean(tpl && (tpl.owner_id === uid || tpl.visibility === 'public'));
+        }
         if (table === 'expense_splits') {
           const exp = self.db.expenses.find((e) => e.id === row.expense_id);
           return exp ? self.isMember(String(exp.trip_id), uid) : false;
@@ -231,9 +249,14 @@ class MockSupabaseHarness {
           if (orderBy) {
             const { col, asc } = orderBy;
             rows.sort((a, b) => {
-              const av = String(a[col] ?? '');
-              const bv = String(b[col] ?? '');
-              return asc ? av.localeCompare(bv) : bv.localeCompare(av);
+              const av = a[col];
+              const bv = b[col];
+              if (typeof av === 'number' && typeof bv === 'number') {
+                return asc ? av - bv : bv - av;
+              }
+              return asc
+                ? String(av ?? '').localeCompare(String(bv ?? ''))
+                : String(bv ?? '').localeCompare(String(av ?? ''));
             });
           }
           if (maxLimit !== null) {
@@ -262,6 +285,15 @@ class MockSupabaseHarness {
             // RLS write checks
             if (table === 'trip_invites' && !self.isAdmin(String(item.trip_id), uid)) {
               return { data: null, error: { message: 'RLS violation: admin role required for trip_invites' } };
+            }
+            if (table === 'trip_templates' && item.owner_id !== uid) {
+              return { data: null, error: { message: 'RLS violation: owner_id must match authenticated user on trip_templates' } };
+            }
+            if (table === 'trip_template_stops') {
+              const tpl = self.db.trip_templates.find((t) => t.id === item.template_id);
+              if (!tpl || tpl.owner_id !== uid) {
+                return { data: null, error: { message: 'RLS violation: only template owner can add stops' } };
+              }
             }
             if (
               ['itinerary_stops', 'travel_logistics', 'checklist_items', 'expenses', 'settlements', 'activity_logs'].includes(
@@ -320,7 +352,14 @@ class MockSupabaseHarness {
         }
 
         if (op === 'update') {
-          const matched = applyFilters(self.db[table]);
+          const matched = applyFilters(self.db[table]).filter((row) => {
+            if (table === 'trip_templates') return row.owner_id === uid;
+            if (table === 'trip_template_stops') {
+              const tpl = self.db.trip_templates.find((t) => t.id === row.template_id);
+              return Boolean(tpl && tpl.owner_id === uid);
+            }
+            return true;
+          });
           for (const row of matched) {
             if (
               table === 'trip_members' &&
@@ -350,7 +389,13 @@ class MockSupabaseHarness {
             });
           }
           if (matched.length === 0) {
-            return { data: singleMode === 'single' ? null : [], error: singleMode === 'single' ? { message: 'Not found' } : null };
+            return {
+              data:
+                singleMode === 'single' || singleMode === 'maybeSingle'
+                  ? null
+                  : [],
+              error: singleMode === 'single' ? { message: 'Not found' } : null,
+            };
           }
           return {
             data: singleMode === 'single' || singleMode === 'maybeSingle' ? matched[0] : matched,
@@ -359,7 +404,14 @@ class MockSupabaseHarness {
         }
 
         if (op === 'delete') {
-          const toDelete = applyFilters(self.db[table]);
+          const toDelete = applyFilters(self.db[table]).filter((row) => {
+            if (table === 'trip_templates') return row.owner_id === uid;
+            if (table === 'trip_template_stops') {
+              const tpl = self.db.trip_templates.find((t) => t.id === row.template_id);
+              return Boolean(tpl && tpl.owner_id === uid);
+            }
+            return true;
+          });
           for (const row of toDelete) {
             if (
               table === 'trip_members' &&
@@ -393,6 +445,11 @@ class MockSupabaseHarness {
           if (table === 'expenses') {
             self.db.expense_splits = self.db.expense_splits.filter(
               (s) => !deleteIds.has(s.expense_id)
+            );
+          }
+          if (table === 'trip_templates') {
+            self.db.trip_template_stops = self.db.trip_template_stops.filter(
+              (s) => !deleteIds.has(s.template_id)
             );
           }
           return { data: toDelete, error: null };
@@ -610,6 +667,104 @@ class MockSupabaseHarness {
             status: 'active',
             joined_at: String(params.p_start_date),
             left_at: null,
+          });
+          return { data: tripId, error: null };
+        }
+        if (fn === 'create_trip_from_template') {
+          const tpl = self.db.trip_templates.find(
+            (t) =>
+              t.id === params.p_template_id &&
+              (t.owner_id === uid || t.visibility === 'public')
+          );
+          if (!tpl) {
+            return { data: null, error: { message: 'Template not found or access denied' } };
+          }
+          const cleanTitle = String(params.p_title ?? '').trim();
+          const startDate = String(params.p_start_date ?? '');
+          const endDate = String(params.p_end_date ?? '');
+          if (!cleanTitle || !startDate || !endDate || endDate < startDate) {
+            return { data: null, error: { message: 'Invalid trip title or dates' } };
+          }
+          const startMs = Date.parse(`${startDate}T00:00:00Z`);
+          const endMs = Date.parse(`${endDate}T00:00:00Z`);
+          const numDays = Math.round((endMs - startMs) / 86400000) + 1;
+          const daysMeta = Array.isArray(tpl.days_meta)
+            ? (tpl.days_meta as Array<{ label?: string; summary?: string }>)
+            : [];
+          const days = Array.from({ length: numDays }, (_, i) => ({
+            date: new Date(startMs + i * 86400000).toISOString().slice(0, 10),
+            label: daysMeta[i]?.label || `Day ${i + 1}`,
+            summary: daysMeta[i]?.summary || `Day ${i + 1} itinerary`,
+          }));
+
+          const tripId = self.nextId('trip');
+          self.db.trips.push({
+            id: tripId,
+            title: cleanTitle,
+            subtitle: String(tpl.description || `Created from template "${tpl.name}"`),
+            region: String(params.p_region || tpl.destination || 'Custom Destination'),
+            map_theme: String(params.p_map_theme || tpl.map_theme || 'coastal'),
+            start_date: startDate,
+            end_date: endDate,
+            status: 'planning',
+            base_currency: params.p_base_currency ?? tpl.base_currency ?? 'USD',
+            budget_minor: params.p_budget_minor ?? tpl.estimated_budget_minor ?? 0,
+            accent_color: '#3B5BDB',
+            days,
+            created_by: uid,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          });
+          self.db.trip_members.push({
+            id: self.nextId('tm'),
+            trip_id: tripId,
+            user_id: uid,
+            role: 'admin',
+            status: 'active',
+            joined_at: new Date().toISOString(),
+            left_at: null,
+          });
+          const tplStops = self.db.trip_template_stops
+            .filter((s) => s.template_id === tpl.id)
+            .sort(
+              (a, b) =>
+                Number(a.day_number) - Number(b.day_number) ||
+                Number(a.sort_order) - Number(b.sort_order)
+            );
+          const dayOrderCounter = new Map<number, number>();
+          for (const st of tplStops) {
+            const targetDayIdx = Math.min(
+              numDays - 1,
+              Math.max(0, Number(st.day_number) - 1)
+            );
+            const nextOrd = dayOrderCounter.get(targetDayIdx) ?? 0;
+            dayOrderCounter.set(targetDayIdx, nextOrd + 1);
+            self.db.itinerary_stops.push({
+              id: self.nextId('stop'),
+              trip_id: tripId,
+              day_index: targetDayIdx,
+              sort_order: nextOrd,
+              title: st.name,
+              category: st.category,
+              address: st.address,
+              arrival_time: st.arrival_time,
+              departure_time: st.departure_time,
+              notes: st.notes ?? null,
+              confirmation_code: null,
+              lat: st.latitude ?? null,
+              lng: st.longitude ?? null,
+              transit_to_next: st.transit_to_next ?? null,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            });
+          }
+          self.db.activity_logs.push({
+            id: self.nextId('act'),
+            trip_id: tripId,
+            actor_id: uid,
+            type: 'itinerary',
+            message: `created trip "${cleanTitle}" from template "${tpl.name}"`,
+            created_at: new Date().toISOString(),
           });
           return { data: tripId, error: null };
         }
@@ -2067,5 +2222,360 @@ describe('Production data rules, isolation & demo reset guardrails', () => {
     expect(queryStatus.error).toMatch(/query parameters/i);
 
     warnSpy.mockRestore();
+  });
+});
+
+describe('Custom trip templates CRUD, RLS & atomic trip creation', () => {
+  let harness: MockSupabaseHarness;
+
+  beforeEach(() => {
+    cleanup();
+    localStorage.clear();
+    harness = new MockSupabaseHarness();
+    harness.seedUser({
+      id: 'user-a',
+      email: 'alice@tripsplit.dev',
+      password: 'password123',
+      name: 'Alice Admin',
+    });
+    harness.seedUser({
+      id: 'user-b',
+      email: 'bob@tripsplit.dev',
+      password: 'password123',
+      name: 'Bob Member',
+    });
+    setSupabaseClientForTesting(harness.createClient());
+  });
+
+  afterEach(() => {
+    setSupabaseClientForTesting(null);
+    vi.restoreAllMocks();
+  });
+
+  it('enforces RLS isolation for private vs public templates across users', async () => {
+    harness.setSession('user-a');
+    const created = await createCustomTemplateInDb('user-a', {
+      name: 'Alice Private Rajasthan',
+      description: 'Private desert route',
+      destination: 'Rajasthan',
+      category: 'Cultural',
+      mapTheme: 'coastal',
+      baseCurrency: 'INR',
+      estimatedBudget: 15000,
+      durationDays: 3,
+      visibility: 'private',
+      daysMeta: [
+        { label: 'Day 1', summary: 'Jaipur' },
+        { label: 'Day 2', summary: 'Ajmer' },
+        { label: 'Day 3', summary: 'Pushkar' },
+      ],
+      reusableLogistics: [],
+      stops: [
+        {
+          dayNumber: 1,
+          order: 0,
+          name: 'Hawa Mahal',
+          category: 'sightseeing',
+          address: 'Jaipur',
+          arrivalTime: '10:00',
+          departureTime: '12:00',
+          stayDuration: '2h',
+          lat: 26.9239,
+          lng: 75.8267,
+          transitToNext: {
+            mode: 'drive',
+            durationLabel: '2h',
+            distanceLabel: '130 km',
+          },
+        },
+      ],
+    });
+
+    // User B cannot view, update, delete, or create trips from User A's private template
+    harness.setSession('user-b');
+    expect(await fetchCustomTemplatesFromDb()).toEqual([]);
+    await expect(
+      updateCustomTemplateInDb(created.id, {
+        ...created,
+        name: 'Hijacked Template',
+      })
+    ).rejects.toThrow(/not found|permission/i);
+    await expect(deleteCustomTemplateInDb(created.id)).rejects.toThrow(
+      /not found|permission/i
+    );
+    await expect(
+      createTripFromTemplateInDb({
+        templateId: created.id,
+        title: 'Unauthorized Trip',
+        destination: 'Rajasthan',
+        startDate: '2027-04-01',
+        endDate: '2027-04-03',
+        baseCurrency: 'INR',
+      })
+    ).rejects.toThrow(/not found|access denied/i);
+    expect(harness.db.trips).toHaveLength(0);
+
+    // User A publishes template -> User B can read & use it, but still cannot modify or delete it
+    harness.setSession('user-a');
+    await updateCustomTemplateInDb(created.id, {
+      ...created,
+      visibility: 'public',
+    });
+
+    harness.setSession('user-b');
+    const visibleToB = await fetchCustomTemplatesFromDb();
+    expect(visibleToB).toHaveLength(1);
+    expect(visibleToB[0].name).toBe('Alice Private Rajasthan');
+
+    await expect(
+      updateCustomTemplateInDb(created.id, {
+        ...visibleToB[0],
+        name: 'Bob Overwrite',
+      })
+    ).rejects.toThrow(/not found|permission/i);
+    await expect(deleteCustomTemplateInDb(created.id)).rejects.toThrow(
+      /not found|permission/i
+    );
+
+    const bTripId = await createTripFromTemplateInDb({
+      templateId: created.id,
+      title: 'Bob Public Copy',
+      destination: 'Rajasthan',
+      startDate: '2027-05-01',
+      endDate: '2027-05-03',
+      baseCurrency: 'INR',
+    });
+    expect(bTripId).toBeTruthy();
+
+    // User A deletes template -> User B's already-created trip stays intact
+    harness.setSession('user-a');
+    await deleteCustomTemplateInDb(created.id);
+    expect(await fetchCustomTemplatesFromDb()).toEqual([]);
+    expect(harness.db.trips.find((t) => t.id === bTripId)).toBeTruthy();
+  });
+
+  it('saves trip as template without expenses/settlements, supports preview/edit/delete UI, and creates independent trips with recalculated dates', async () => {
+    harness.setSession('user-a');
+    const sourceTripId = await createTripInDb({
+      title: 'Rajasthan Golden Route',
+      subtitle: 'Heritage forts',
+      region: 'Rajasthan',
+      mapTheme: 'coastal',
+      startDate: '2026-10-01',
+      endDate: '2026-10-03',
+      status: 'active',
+      baseCurrency: 'INR',
+      budget: 18000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [
+        { date: '2026-10-01', label: 'Day 1', summary: 'Jaipur' },
+        { date: '2026-10-02', label: 'Day 2', summary: 'Ajmer' },
+        { date: '2026-10-03', label: 'Day 3', summary: 'Pushkar' },
+      ],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    await insertStopInDb(sourceTripId, {
+      dayIndex: 0,
+      order: 0,
+      title: 'Jaipur Palace',
+      category: 'sightseeing',
+      address: 'Jaipur',
+      arrivalTime: '10:00',
+      departureTime: '13:00',
+      confirmationCode: 'PRIVATE-CONFIRM-42',
+      lat: 26.9258,
+      lng: 75.8237,
+      transitToNext: {
+        mode: 'train',
+        durationLabel: '2h',
+        distanceLabel: '130 km',
+        isEstimate: true,
+        source: 'straight-line',
+      },
+    });
+    await insertStopInDb(sourceTripId, {
+      dayIndex: 1,
+      order: 0,
+      title: 'Ajmer Lake',
+      category: 'activity',
+      address: 'Ajmer',
+      arrivalTime: '11:00',
+      departureTime: '13:30',
+      lat: 26.4499,
+      lng: 74.6399,
+    });
+    await createExpenseInDb(
+      {
+        tripId: sourceTripId,
+        title: 'Jaipur Hotel Fixed',
+        amount: 9000,
+        currency: 'INR',
+        baseCurrency: 'INR',
+        exchangeRateToBase: 1,
+        amountInBase: 9000,
+        date: '2026-10-01',
+        category: 'Accommodation',
+        paidById: 'user-a',
+        splitType: 'equal',
+        isFixedCost: true,
+        splits: [{ memberId: 'user-a', amount: 9000 }],
+      },
+      'user-a'
+    );
+
+    const wsRender = renderCloudAppAt(`/trips/${sourceTripId}`);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Save as Template/i })
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save as Template/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Template Name/i)).toHaveValue(
+        'Rajasthan Golden Route Template'
+      );
+    });
+
+    // Verify Preview inside modal before saving (timeline + interactive map)
+    fireEvent.click(screen.getByRole('button', { name: /Preview Template/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getAllByText('Jaipur Palace').length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText('Ajmer Lake').length).toBeGreaterThan(0);
+    expect(
+      within(dialog).queryByText('Jaipur Hotel Fixed')
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Template Details & Stops/i })
+    );
+    fireEvent.change(screen.getByLabelText(/Template Name/i), {
+      target: { value: 'Jaipur Ajmer Reusable' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Template$/i }));
+
+    await waitFor(() => {
+      expect(harness.db.trip_templates).toHaveLength(1);
+      expect(harness.db.trip_template_stops).toHaveLength(2);
+    });
+    wsRender.unmount();
+
+    // Open /templates -> My Templates -> Preview, Edit, Use Template
+    renderCloudAppAt('/templates');
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /My Templates \(1\)/i })
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /My Templates \(1\)/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Jaipur Ajmer Reusable')).toBeInTheDocument();
+    });
+
+    // Preview read-only modal
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Read-only template preview/i)
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(screen.getByRole('dialog')).getAllByText('Jaipur Palace').length
+    ).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+    // Edit template name
+    fireEvent.click(
+      screen.getByRole('button', { name: /Edit Jaipur Ajmer Reusable/i })
+    );
+    fireEvent.change(screen.getByLabelText(/Template Name/i), {
+      target: { value: 'Jaipur Ajmer Edited' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save Template Changes/i })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 3, name: 'Jaipur Ajmer Edited' })
+      ).toBeInTheDocument();
+    });
+
+    // Use Template to create a brand-new trip with recalculated dates
+    fireEvent.click(screen.getByRole('button', { name: /^Use Template$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/New Trip Name/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/New Trip Name/i), {
+      target: { value: 'Rajasthan 2027 Run' },
+    });
+    fireEvent.change(screen.getByLabelText(/Start Date/i), {
+      target: { value: '2027-06-10' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Create Trip from Template/i })
+    );
+
+    await waitFor(() => {
+      expect(harness.db.trips).toHaveLength(2);
+    });
+
+    const createdTrip = harness.db.trips.find(
+      (t) => t.title === 'Rajasthan 2027 Run'
+    );
+    expect(createdTrip).toBeTruthy();
+    expect(createdTrip!.id).not.toBe(sourceTripId);
+    expect(createdTrip!.start_date).toBe('2027-06-10');
+    expect(createdTrip!.end_date).toBe('2027-06-12');
+
+    // New trip has brand-new stop IDs with preserved order & transport mode, and 0 copied expenses
+    const copiedStops = harness.db.itinerary_stops.filter(
+      (s) => s.trip_id === createdTrip!.id
+    );
+    expect(copiedStops).toHaveLength(2);
+    expect(copiedStops[0]).toMatchObject({
+      day_index: 0,
+      sort_order: 0,
+      title: 'Jaipur Palace',
+      confirmation_code: null,
+    });
+    expect(
+      (copiedStops[0].transit_to_next as { mode?: string } | null)?.mode
+    ).toBe('train');
+    expect(
+      harness.db.expenses.filter((e) => e.trip_id === createdTrip!.id)
+    ).toHaveLength(0);
+    // Original template remains intact
+    expect(harness.db.trip_templates[0].name).toBe('Jaipur Ajmer Edited');
+
+    // Navigate back to /templates and delete the template with confirmation; created trip stays intact
+    cleanup();
+    renderCloudAppAt('/templates');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /My Templates \(1\)/i })
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /My Templates \(1\)/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Delete Jaipur Ajmer Edited/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Delete Template$/i }));
+
+    await waitFor(() => {
+      expect(harness.db.trip_templates).toHaveLength(0);
+      expect(harness.db.trip_template_stops).toHaveLength(0);
+    });
+    expect(
+      harness.db.trips.find((t) => t.id === createdTrip!.id)
+    ).toBeTruthy();
   });
 });

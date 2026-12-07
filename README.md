@@ -86,16 +86,16 @@ TripSplit unifies trip planning, member lifecycle rules, multi-currency minor-un
 │   │   ├── analytics/          # CategoryChart, DailyTrendChart, PaidVsConsumedChart
 │   │   ├── expenses/           # BalancesAndSettlements, QuickExpenseModal, SettlementModal
 │   │   ├── layout/             # AppShell, NotificationsPopover, ProfilePopover, ChangeLanguageMenu
-│   │   ├── trips/              # CreateTripModal, TripMembersModal, AddStopModal, ItineraryTimeline, InteractiveRouteMap, LocationSearchInput, LogisticsPanel
+│   │   ├── trips/              # CreateTripModal, TripMembersModal, SaveTemplateModal, TemplatePreviewModal, UseTemplateModal, AddStopModal, ItineraryTimeline, InteractiveRouteMap, LocationSearchInput, LogisticsPanel
 │   │   └── ui/                 # Avatar, Badge, Button, Card, ConfirmDialog, EmptyState, ErrorBoundary, Modal, Skeleton, ToastContainer
 │   ├── context/
 │   │   └── AppContext.tsx      # Auth hydration, Cloud vs non-prod demo mode gating, Realtime subscriptions, CRUD actions
 │   ├── lib/
 │   │   └── supabase.ts         # Supabase client singleton, URL normalization & config validation
 │   ├── pages/                  # Dashboard, Trips, TripWorkspace, Expenses, Analytics, Guides, Hotels, Auth, AuthCallback, JoinTrip, Settings, NotFound
-│   ├── services/               # authService, tripRepository, expenseRepository, realtimeService, migrationService
+│   ├── services/               # authService, tripRepository, expenseRepository, templateRepository, realtimeService, migrationService
 │   ├── types/                  # Domain models (index.ts) & DB row mappers (database.ts)
-│   └── utils/                  # currency.ts, settlements.ts, invites.ts, dates.ts, geo.ts + unit tests
+│   └── utils/                  # currency.ts, settlements.ts, templates.ts, invites.ts, dates.ts, geo.ts + unit tests
 ├── .env.example                # Safe environment variable template
 ├── .gitignore                  # Excludes node_modules, dist, .env*, *.tsbuildinfo
 ├── package.json                # Dependencies and npm scripts
@@ -236,7 +236,11 @@ Verified in the current codebase:
 - **Interactive Map & Route Geometry** (`InteractiveRouteMap`, `LocationSearchInput`, `src/utils/geo.ts`): Leaflet map with numbered stop markers, Nominatim location search (debounced autocomplete + manual coordinate fallback), OSRM driving/transit/walking route fetching with straight-line haversine distance fallback.
 - **Transport Modes per Route Leg**: Track `flight`, `train`, `ferry`, `drive`, `walk`, or `transit` per stop leg.
 - **Shareable Trip Invitations & Previews** (`TripMembersModal`, `JoinTripPage`, `src/utils/invites.ts`): Code/URL sharing, WhatsApp share link formatting, Web Share API support, invite expiration (`24 hours` / `7 days` / `30 days`), optional usage caps (`unlimited`, `1`, `5`, `10`), revocation, role switching (`admin`/`member`), and authenticated invite preview before joining.
-- **Trip Templates & Stays Catalog** (`GuidesPage`, `HotelsPage`): Curated itinerary templates (cloneable into new trips via `"Use Template"`) and reference group stays.
+- **Custom Trip Templates & Starter Catalog** (`GuidesPage`, `SaveTemplateModal`, `TemplatePreviewModal`, `UseTemplateModal`):
+  - **Save Existing Trips as Templates**: Click **Save as Template** inside any trip workspace (or **Save Template** on a trip card) to copy reusable trip metadata, day-by-day stops, coordinates, arrival/departure times, derived stay durations, stop notes, leg transport modes, and sanitized logistics outlines (without booking confirmation numbers). Financial and personal records—expenses, splits, balances, settlements, invites, and members—are never copied.
+  - **Explore & My Templates Management**: Switch between **Explore Templates** (curated guides) and **My Templates** on `/templates` to filter/search templates, inspect a **read-only Preview** (itinerary timeline + Leaflet route map), edit template metadata/stops/day assignments/transport modes, delete owned templates with confirmation, or create custom templates from scratch (`private` or `public` visibility).
+  - **Create Trips From Templates**: Selecting **Use Template** launches `UseTemplateModal` to set a new trip name, destination, start/end dates, and base currency. Cloud Mode runs the atomic `create_trip_from_template` PostgreSQL RPC to generate fresh IDs, recalculate calendar dates across days, assign the caller as active trip `admin`, preserve stop order and leg transport modes, and roll back cleanly on failure without altering the original template.
+- **Stays Reference Catalog** (`HotelsPage`): Curated reference stays view with currency display conversion.
 - **Travel Logistics & Checklists** (`LogisticsPanel`, `TripWorkspacePage`): Track `flight`, `train`, `ferry`, `hotel`, `rental`, and `other` reservations (`Confirmed`/`Pending`) plus shared trip checklists (`Documents`, `Packing`, `Bookings`) with member assignment.
 - **Budget Tracking & End-of-Trip Analytics** (`DashboardPage`, `AnalyticsPage`): Per-trip budget utilization bars, `PaidVsConsumedChart`, `CategoryChart`, `DailyTrendChart`, and global normalized-currency toggle.
 - **Live Collaboration & Activity History**: Supabase Realtime subscriptions (`subscribeToWorkspaceRealtime`) across collaborative tables plus persisted `activity_logs` feed.
@@ -246,7 +250,7 @@ Verified in the current codebase:
 
 ## Database Structure
 
-Schema defined across `supabase/migrations/0001_initial_schema.sql` through `0006_fixed_trip_costs.sql` (**11 tables**):
+Schema defined across `supabase/migrations/0001_initial_schema.sql` through `0007_trip_templates.sql` (**13 tables**):
 
 | Table | Purpose & Key Relationships |
 | --- | --- |
@@ -261,12 +265,15 @@ Schema defined across `supabase/migrations/0001_initial_schema.sql` through `000
 | `expense_splits` | Per-member split rows (`expense_id`, `member_id`, `amount_minor`, optional `raw_value`), unique per `(expense_id, member_id)`. |
 | `settlements` | Reimbursements (`from_member_id`, `to_member_id`, `from <> to`, `amount_minor`, FX snapshot, `method`, `status` `pending`/`confirmed`, `confirmed_at`, `confirmed_by`). |
 | `activity_logs` | Audit trail per trip (`type`: `expense`, `itinerary`, `settlement`, `member`, `actor_id`, optional `amount_minor`/`currency`). |
+| `trip_templates` | Reusable trip templates (`owner_id -> profiles`, optional `source_trip_id`, `name`, `description`, `destination`, `category`, `base_currency`, `estimated_budget_minor`, `duration_days`, `visibility` `private`/`public`, `days_meta`, `reusable_logistics`). |
+| `trip_template_stops` | Ordered template stops (`template_id -> trip_templates` cascade, `day_number >= 1`, unique `(template_id, day_number, sort_order)`, paired `latitude`/`longitude`, `stay_duration`, `transit_to_next`). |
 
 ### Key Database Functions & Triggers
 
 - `handle_new_user()` (`AFTER INSERT ON auth.users`): Automatically initializes `public.profiles` on user signup.
 - `set_updated_at()`: Maintains `updated_at` timestamps across mutable tables.
 - `create_trip_with_admin(...)` (`SECURITY DEFINER`): Atomically inserts a trip, adds the caller as `admin` in `trip_members`, and writes an initial activity entry.
+- `create_trip_from_template(...)` (`SECURITY DEFINER`, Migration `0007`): Atomically validates template ownership or `public` visibility, generates fresh trip and stop IDs, recalculates `days` from the chosen `start_date`/`end_date`, preserves stop ordering, coordinates, and leg transport modes, assigns the caller as active `admin`, and never copies old expenses, settlements, or members.
 - `preview_trip_invite(p_code)` (`SECURITY DEFINER`, Migration `0005`): Safely validates an invite code for authenticated recipients (`active`, `expired`, `revoked`, `exhausted`, `invalid`, `already_member`) and returns limited trip preview fields without exposing full trip records.
 - `accept_trip_invite(p_code)` (`SECURITY DEFINER`): Locks the invite row (`FOR UPDATE`), checks revocation/expiry/usage caps, upserts active membership in `trip_members`, increments `use_count`, and logs membership activity.
 
@@ -275,7 +282,7 @@ Schema defined across `supabase/migrations/0001_initial_schema.sql` through `000
 ## Security & Access Control
 
 - **Authentication**: Email/password sign-up & sign-in (`authService.ts`), session persistence, email verification via `/auth/callback`, and complete client state reset on logout or account switch.
-- **Row-Level Security (RLS)**: Enabled on **all 11 tables** (`0002_rls_and_invites.sql`), using membership helper functions (`is_trip_member`, `is_active_trip_member`, `is_trip_admin`) so users only read or write trips they belong to.
+- **Row-Level Security (RLS)**: Enabled on **all 13 tables** (`0002_rls_and_invites.sql` & `0007_trip_templates.sql`), using membership helper functions (`is_trip_member`, `is_active_trip_member`, `is_trip_admin`) for trips and owner/visibility checks (`owner_id = (select auth.uid())` / `visibility = 'public'`) for custom templates and template stops.
 - **Security Hardening (`0004_security_and_perf_hardening.sql`)**: Pins `search_path = public` on all security-definer/trigger functions, revokes `PUBLIC`/`anon` execute privileges on application RPCs and triggers, optimizes RLS predicates with `(select auth.uid())`, splits write policies, and adds foreign-key indexes.
 - **Invite Preview Isolation (`0005_invite_preview_rpc.sql`)**: Callable only by `authenticated` users (explicitly revoked from `anon` and `PUBLIC`).
 - **Fail-Closed URL & Config Validation (`src/lib/supabase.ts`)**: Rejects missing, placeholder, dashboard (`supabase.com/dashboard/...`), query-string, or invalid-protocol URLs in production, and normalizes accidentally appended Supabase service subpaths (such as `/rest/v1`) to the root project origin (`https://<project-ref>.supabase.co`).
@@ -352,6 +359,7 @@ Run migrations in `supabase/migrations/` in **exact numeric order** via Supabase
 | 4 | `0004_security_and_perf_hardening.sql` | Hardens `search_path`, revokes `anon`/`PUBLIC` RPC access, optimizes `(select auth.uid())` RLS policies, and indexes FKs. |
 | 5 | `0005_invite_preview_rpc.sql` | Adds authenticated `preview_trip_invite(p_code)` RPC for pre-join invite inspection. |
 | 6 | `0006_fixed_trip_costs.sql` | Adds `is_fixed_cost boolean not null default false` to `public.expenses`. |
+| 7 | `0007_trip_templates.sql` | Creates `trip_templates` and `trip_template_stops`, RLS policies, Realtime publication entries, and atomic `create_trip_from_template` RPC. |
 
 ### Supabase Auth Redirect Configuration
 
@@ -450,7 +458,7 @@ End-to-end walkthrough verifying TripSplit's collaboration, route, and financial
 - **Currency Conversion (`src/utils/currency.ts`, `QuickExpenseModal.tsx`)**: Default cross-currency conversion uses a static reference table (`CURRENCY_META` across 10 currencies) combined with user-editable FX rate inputs snapshotted per expense/settlement. Snapshotted rates are accounting estimates and may differ from live bank, card, or payment-provider FX rates; conversion does not execute an actual financial exchange.
 - **Payments (`SettlementModal.tsx`, `BalancesAndSettlements.tsx`)**: Settlement plans compute suggested peer-to-peer transfers and store payment method labels (`Wise`, `Venmo`, `Bank Transfer`, `Cash`, `Card`) with `pending` or `confirmed` status. TripSplit does not connect to banks, UPI, Stripe, or wallet APIs—members settle externally and record/confirm transfers in the ledger.
 - **Notifications (`NotificationsPopover.tsx`, `AppContext.tsx`)**: Collaborative actions persist to `activity_logs` (shown in the Dashboard activity feed) and surface interactive toast banners (`ToastContainer`). The header bell (`NotificationsPopover`) renders client-side in-memory `notifications` (seeded only in non-production demo mode; empty in production Cloud Mode), and the app does not send Web Push, SMS, or transactional notification emails beyond Supabase Auth email confirmation.
-- **Collaboration & Offline Access (`realtimeService.ts`, `AppContext.tsx`)**: Supabase Realtime (`postgres_changes` debounced at `250 ms`) triggers workspace re-fetches across active trip members, while row updates follow standard database last-write-wins persistence without field-level CRDT merging or optimistic version locks. Production builds require live Supabase connectivity and do not provide an offline IndexedDB write queue or service-worker cache.
+- **Collaboration & Offline Access (`realtimeService.ts`, `AppContext.tsx`)**: Supabase Realtime (`postgres_changes` debounced at `250 ms`) triggers workspace re-fetches across active trip members, while row updates follow standard database last-write-wins persistence without field-level CRDT merging or optimistic version locks. Template stop edits in `updateCustomTemplateInDb` replace stops via delete-and-reinsert with compensating restore on insert failure rather than a single stored-procedure diff. Production builds require live Supabase connectivity and do not provide an offline IndexedDB write queue or service-worker cache.
 - **Mobile Experience (`AppShell.tsx`, `GetAppMenuButton.tsx`)**: TripSplit is a responsive web application tailored for desktop and mobile viewports (with a collapsible mobile drawer). No native iOS/Android mobile binary or installable PWA offline runtime is implemented (`GetAppMenuButton` renders a UI companion preview menu only).
 - **Member Join Timestamp & Solver Heuristic (`TripMembersModal.tsx`, `settlements.ts`)**: `joined_at` is set dynamically by PostgreSQL on trip creation or invite redemption (`now()`); admins can mark members `departed` (`left_at`) or `inactive` in the UI, but there is no manual `joined_at` backfill date picker. Debt simplification (`simplifyDebts`) uses exact 1-to-1 pair cancellation followed by $O(N \log N)$ greedy matching (guaranteed $\le N - 1$ transfers for $N$ non-zero balances) rather than exponential subset-sum partitioning.
 - **External Dependencies**: Production availability depends on third-party infrastructure: **Supabase** (PostgreSQL, Auth, RLS, Realtime), **Vercel** (hosting and SPA routing), **OpenStreetMap Tiles**, **Nominatim**, and **Project OSRM**.

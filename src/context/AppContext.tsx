@@ -26,6 +26,8 @@ import {
   TripMember,
   TripMemberRole,
   TripMemberStatus,
+  TripTemplate,
+  TripTemplateDraft,
 } from '../types';
 import {
   INITIAL_ACTIVITIES,
@@ -107,6 +109,18 @@ import {
   MigrationSummary,
   readLocalTripsForMigration,
 } from '../services/migrationService';
+import {
+  createCustomTemplateInDb,
+  createTripFromTemplateInDb,
+  deleteCustomTemplateInDb,
+  fetchCustomTemplatesFromDb,
+  updateCustomTemplateInDb,
+} from '../services/templateRepository';
+import {
+  buildTripPayloadFromTemplate,
+  UseTemplateTripInput,
+  validateTemplateDraft,
+} from '../utils/templates';
 
 export type NavSection =
   | 'dashboard'
@@ -210,6 +224,10 @@ interface AppState {
   invites: TripInvite[];
   activities: ActivityItem[];
   notifications: NotificationItem[];
+  customTemplates: TripTemplate[];
+  templatesLoading: boolean;
+  templatesError: string | null;
+  saveAsTemplateTrip: Trip | null;
   toasts: ToastMessage[];
   isSyncing: boolean;
   quickExpenseModal: {
@@ -259,6 +277,20 @@ interface AppContextValue extends AppState {
   closeTripModal: () => void;
   openInviteModal: (tripId: string) => void;
   closeInviteModal: () => void;
+  openSaveAsTemplateModal: (trip: Trip) => void;
+  closeSaveAsTemplateModal: () => void;
+  refreshCustomTemplates: () => Promise<void>;
+  saveCustomTemplate: (draft: TripTemplateDraft) => Promise<TripTemplate>;
+  updateCustomTemplate: (
+    templateId: string,
+    draft: TripTemplateDraft
+  ) => Promise<TripTemplate>;
+  deleteCustomTemplate: (templateId: string) => Promise<void>;
+  createTripFromCustomTemplate: (
+    template: TripTemplate,
+    input: Omit<UseTemplateTripInput, 'currentUserId'>,
+    opts?: { openInviteModal?: boolean }
+  ) => Promise<string>;
   addOrUpdateExpense: (
     expense: Omit<Expense, 'id' | 'createdAt'>,
     editingId?: string
@@ -380,6 +412,7 @@ interface PersistedPayload {
   invites: TripInvite[];
   activities: ActivityItem[];
   notifications: NotificationItem[];
+  customTemplates: TripTemplate[];
 }
 
 function loadPersisted(): Partial<PersistedPayload> {
@@ -462,6 +495,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [notifications, setNotifications] = useState<NotificationItem[]>(
     isDemoMode ? persisted.notifications ?? INITIAL_NOTIFICATIONS : []
   );
+  const [customTemplates, setCustomTemplates] = useState<TripTemplate[]>(
+    isDemoMode ? persisted.customTemplates ?? [] : []
+  );
+  const [templatesLoading, setTemplatesLoading] = useState<boolean>(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [saveAsTemplateTrip, setSaveAsTemplateTrip] = useState<Trip | null>(
+    null
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -505,6 +546,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setExpenses(data.expenses);
         setSettlements(data.settlements);
         setActivities(data.activities);
+
+        setTemplatesLoading(true);
+        setTemplatesError(null);
+        try {
+          const loadedTemplates = await fetchCustomTemplatesFromDb();
+          setCustomTemplates(loadedTemplates);
+        } catch (tplErr) {
+          setTemplatesError(
+            tplErr instanceof Error
+              ? tplErr.message
+              : 'Unable to load custom templates.'
+          );
+        } finally {
+          setTemplatesLoading(false);
+        }
 
         const localBackup = readLocalTripsForMigration();
         const existingTitles = new Set(
@@ -560,6 +616,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setInvites([]);
         setActivities([]);
         setNotifications([]);
+        setCustomTemplates([]);
+        setTemplatesLoading(false);
+        setTemplatesError(null);
+        setSaveAsTemplateTrip(null);
         setInviteModalTripId(null);
         setEditingTrip(null);
         setCreateTripModalOpenState(false);
@@ -593,6 +653,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setInvites([]);
       setActivities([]);
       setNotifications([]);
+      setCustomTemplates([]);
+      setTemplatesError(null);
+      setSaveAsTemplateTrip(null);
       setInviteModalTripId(null);
       setWorkspaceError(null);
 
@@ -718,6 +781,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         invites,
         activities,
         notifications,
+        customTemplates,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -734,6 +798,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     invites,
     activities,
     notifications,
+    customTemplates,
   ]);
 
   // Keyboard shortcut 'e' for quick expense when not typing in an input
@@ -2690,6 +2755,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setInvites([]);
     setActivities(INITIAL_ACTIVITIES);
     setNotifications(INITIAL_NOTIFICATIONS);
+    setCustomTemplates([]);
     navigate('/');
     pushToast({
       type: 'info',
@@ -2697,6 +2763,222 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       description: 'All sample trips, routes, and balances have been reset.',
     });
   };
+
+  const refreshCustomTemplates = async (): Promise<void> => {
+    if (!isCloudMode || !authUserId) return;
+    setTemplatesLoading(true);
+    setTemplatesError(null);
+    try {
+      const loaded = await fetchCustomTemplatesFromDb();
+      setCustomTemplates(loaded);
+    } catch (err) {
+      setTemplatesError(
+        err instanceof Error ? err.message : 'Unable to load custom templates.'
+      );
+    } finally {
+      setTemplatesLoading(false);
+    }
+  };
+
+  const saveCustomTemplate = async (
+    draft: TripTemplateDraft
+  ): Promise<TripTemplate> => {
+    const validationErr = validateTemplateDraft(draft);
+    if (validationErr) {
+      throw new Error(validationErr);
+    }
+
+    if (isCloudMode) {
+      if (!authUserId) {
+        throw new Error('Sign in required to save custom templates.');
+      }
+      const created = await createCustomTemplateInDb(authUserId, draft);
+      setCustomTemplates((prev) => [created, ...prev]);
+      pushToast({
+        type: 'success',
+        title: 'Template saved',
+        description: `"${created.name}" is now available in My Templates.`,
+      });
+      return created;
+    }
+
+    const now = new Date().toISOString();
+    const localId = `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const localTemplate: TripTemplate = {
+      id: localId,
+      ownerId: currentUserId || 'm1',
+      sourceTripId: draft.sourceTripId ?? null,
+      name: draft.name.trim(),
+      description: draft.description.trim(),
+      destination: draft.destination.trim(),
+      category: draft.category.trim() || 'Custom',
+      mapTheme: draft.mapTheme,
+      baseCurrency: draft.baseCurrency,
+      estimatedBudget: draft.estimatedBudget ?? null,
+      durationDays: draft.durationDays,
+      visibility: draft.visibility,
+      daysMeta: draft.daysMeta,
+      reusableLogistics: draft.reusableLogistics,
+      stops: draft.stops.map((st, idx) => ({
+        ...st,
+        id: `tpl-stop-${Date.now()}-${idx}`,
+        templateId: localId,
+      })),
+      createdAt: now,
+      updatedAt: now,
+    };
+    setCustomTemplates((prev) => [localTemplate, ...prev]);
+    pushToast({
+      type: 'success',
+      title: 'Template saved',
+      description: `"${localTemplate.name}" saved locally.`,
+    });
+    return localTemplate;
+  };
+
+  const updateCustomTemplate = async (
+    templateId: string,
+    draft: TripTemplateDraft
+  ): Promise<TripTemplate> => {
+    const validationErr = validateTemplateDraft(draft);
+    if (validationErr) {
+      throw new Error(validationErr);
+    }
+
+    if (isCloudMode) {
+      if (!authUserId) {
+        throw new Error('Sign in required to edit templates.');
+      }
+      const updated = await updateCustomTemplateInDb(templateId, draft);
+      setCustomTemplates((prev) =>
+        prev.map((t) => (t.id === templateId ? updated : t))
+      );
+      pushToast({
+        type: 'success',
+        title: 'Template updated',
+        description: updated.name,
+      });
+      return updated;
+    }
+
+    const existing = customTemplates.find((t) => t.id === templateId);
+    if (!existing) throw new Error('Template not found.');
+    const now = new Date().toISOString();
+    const updated: TripTemplate = {
+      ...existing,
+      name: draft.name.trim(),
+      description: draft.description.trim(),
+      destination: draft.destination.trim(),
+      category: draft.category.trim() || 'Custom',
+      mapTheme: draft.mapTheme,
+      baseCurrency: draft.baseCurrency,
+      estimatedBudget: draft.estimatedBudget ?? null,
+      durationDays: draft.durationDays,
+      visibility: draft.visibility,
+      daysMeta: draft.daysMeta,
+      reusableLogistics: draft.reusableLogistics,
+      stops: draft.stops.map((st, idx) => ({
+        ...st,
+        id: `tpl-stop-${Date.now()}-${idx}`,
+        templateId,
+      })),
+      updatedAt: now,
+    };
+    setCustomTemplates((prev) =>
+      prev.map((t) => (t.id === templateId ? updated : t))
+    );
+    pushToast({
+      type: 'success',
+      title: 'Template updated',
+      description: updated.name,
+    });
+    return updated;
+  };
+
+  const deleteCustomTemplate = async (templateId: string): Promise<void> => {
+    const existing = customTemplates.find((t) => t.id === templateId);
+    if (isCloudMode) {
+      if (!authUserId) {
+        throw new Error('Sign in required to delete templates.');
+      }
+      await deleteCustomTemplateInDb(templateId);
+      setCustomTemplates((prev) => prev.filter((t) => t.id !== templateId));
+      pushToast({
+        type: 'info',
+        title: 'Template deleted',
+        description: existing?.name,
+      });
+      return;
+    }
+
+    setCustomTemplates((prev) => prev.filter((t) => t.id !== templateId));
+    pushToast({
+      type: 'info',
+      title: 'Template deleted',
+      description: existing?.name,
+    });
+  };
+
+  const createTripFromCustomTemplate: AppContextValue['createTripFromCustomTemplate'] =
+    async (template, input, opts) => {
+      if (isCloudMode) {
+        if (!authUserId) {
+          throw new Error('Sign in required to create a trip.');
+        }
+        const newTripId = await createTripFromTemplateInDb({
+          templateId: template.id,
+          title: input.title,
+          destination: input.destination,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          baseCurrency: input.baseCurrency,
+          budget: input.budget,
+          mapTheme: template.mapTheme,
+        });
+        await loadCloudWorkspace(authUserId);
+        pushToast({
+          type: 'success',
+          title: 'Trip created from template',
+          description: `${input.title.trim()} is ready with recalculated itinerary dates.`,
+        });
+        openTripWorkspace(newTripId);
+        if (opts?.openInviteModal) {
+          setInviteModalTripId(newTripId);
+        }
+        return newTripId;
+      }
+
+      const payload = buildTripPayloadFromTemplate(template, {
+        ...input,
+        currentUserId: currentUserId || 'm1',
+      });
+      const hydrated = ensureTripMembers({
+        ...payload,
+        createdBy: currentUserId || 'm1',
+      });
+      setTrips((prev) => [hydrated, ...prev]);
+      setActivities((prev) => [
+        {
+          id: `act-${Date.now()}`,
+          tripId: hydrated.id,
+          actorId: currentUserId || 'm1',
+          type: 'itinerary',
+          message: `created trip "${hydrated.title}" from template "${template.name}"`,
+          timestamp: 'Just now',
+        },
+        ...prev,
+      ]);
+      pushToast({
+        type: 'success',
+        title: 'Trip created from template',
+        description: `${hydrated.title} is ready for planning.`,
+      });
+      openTripWorkspace(hydrated.id);
+      if (opts?.openInviteModal) {
+        setInviteModalTripId(hydrated.id);
+      }
+      return hydrated.id;
+    };
 
   const isAuthenticated = isDemoMode ? true : Boolean(authUserId);
 
@@ -2724,6 +3006,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         invites,
         activities,
         notifications,
+        customTemplates,
+        templatesLoading,
+        templatesError,
+        saveAsTemplateTrip,
         toasts,
         isSyncing,
         quickExpenseModal,
@@ -2752,6 +3038,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         closeTripModal,
         openInviteModal: (tripId: string) => setInviteModalTripId(tripId),
         closeInviteModal: () => setInviteModalTripId(null),
+        openSaveAsTemplateModal: (trip: Trip) => setSaveAsTemplateTrip(trip),
+        closeSaveAsTemplateModal: () => setSaveAsTemplateTrip(null),
+        refreshCustomTemplates,
+        saveCustomTemplate,
+        updateCustomTemplate,
+        deleteCustomTemplate,
+        createTripFromCustomTemplate,
         addOrUpdateExpense,
         deleteExpense,
         addSettlement,

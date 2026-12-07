@@ -14,6 +14,7 @@ import { ToastContainer } from './components/ui/ToastContainer';
 import { DashboardSkeleton } from './components/ui/Skeleton';
 import { QuickExpenseModal } from './components/expenses/QuickExpenseModal';
 import { CreateTripModal } from './components/trips/CreateTripModal';
+import { SaveTemplateModal } from './components/trips/SaveTemplateModal';
 import { TripMembersModal } from './components/trips/TripMembersModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { TripsPage } from './pages/TripsPage';
@@ -112,7 +113,14 @@ const ConfigurationErrorView: React.FC<{ message: string }> = ({ message }) => (
 );
 
 export const AppRoutes: React.FC = () => {
-  const { trips, inviteModalTripId, closeInviteModal, configError } = useApp();
+  const {
+    trips,
+    inviteModalTripId,
+    closeInviteModal,
+    saveAsTemplateTrip,
+    closeSaveAsTemplateModal,
+    configError,
+  } = useApp();
 
   if (configError) {
     return <ConfigurationErrorView message={configError} />;
@@ -231,6 +239,11 @@ export const AppRoutes: React.FC = () => {
 
       <QuickExpenseModal />
       <CreateTripModal />
+      <SaveTemplateModal
+        open={Boolean(saveAsTemplateTrip)}
+        onClose={closeSaveAsTemplateModal}
+        sourceTrip={saveAsTemplateTrip}
+      />
       {inviteModalTrip && (
         <TripMembersModal
           open={Boolean(inviteModalTrip)}

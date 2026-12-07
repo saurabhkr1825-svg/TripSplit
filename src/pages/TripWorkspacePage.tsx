@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import {
   Archive,
   ArrowLeft,
+  BookmarkPlus,
   Calendar,
   CheckSquare,
   List,
@@ -65,6 +66,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
     openQuickExpense,
     openTripModal,
     openInviteModal,
+    openSaveAsTemplateModal,
     archiveTrip,
     deleteTrip,
     deleteExpense,
@@ -248,6 +250,15 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openSaveAsTemplateModal(trip)}
+                  aria-label="Save as Template"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                  Save as Template
+                </Button>
                 {isAdmin && (
                   <>
                     <Button

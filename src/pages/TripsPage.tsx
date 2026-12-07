@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Calendar, Compass, Link2, MapPin, Plus, Search, UserPlus } from 'lucide-react';
+import { BookOpen, BookmarkPlus, Calendar, Compass, Link2, MapPin, Plus, Search, UserPlus } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TripStatus } from '../types';
 import {
@@ -22,6 +22,7 @@ export const TripsPage: React.FC = () => {
     trips,
     openTripWorkspace,
     openInviteModal,
+    openSaveAsTemplateModal,
     members,
     expenses,
     dataLoading,
@@ -217,7 +218,7 @@ export const TripsPage: React.FC = () => {
                   </div>
 
                   <div className="pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <AvatarStack members={tripMembers} size="xs" />
                       <button
                         type="button"
@@ -229,6 +230,18 @@ export const TripsPage: React.FC = () => {
                       >
                         <UserPlus className="h-3 w-3" />
                         Invite
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openSaveAsTemplateModal(trip);
+                        }}
+                        aria-label={`Save ${trip.title} as template`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#ECFDF5] hover:border-[#A7F3D0] text-[11px] font-semibold text-[#059669] transition-colors cursor-pointer"
+                      >
+                        <BookmarkPlus className="h-3 w-3" />
+                        Save Template
                       </button>
                     </div>
                     <div className="text-right">

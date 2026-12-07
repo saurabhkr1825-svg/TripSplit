@@ -3,19 +3,30 @@ import {
   BookOpen,
   Calendar,
   CopyPlus,
+  Eye,
+  Globe,
   Heart,
+  Lock,
   MapPin,
+  Pencil,
+  Plus,
   Search,
+  Trash2,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { CurrencyCode, Trip } from '../types';
+import { CurrencyCode, Trip, TripTemplate } from '../types';
 import { convertCurrency, formatCurrency } from '../utils/currency';
 import { generateTripDays } from '../utils/dates';
+import { SaveTemplateModal } from '../components/trips/SaveTemplateModal';
+import { TemplatePreviewModal } from '../components/trips/TemplatePreviewModal';
+import { UseTemplateModal } from '../components/trips/UseTemplateModal';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { EmptyState } from '../components/ui/EmptyState';
+import { EmptyState, WorkspaceErrorState } from '../components/ui/EmptyState';
+import { TripsPageSkeleton } from '../components/ui/Skeleton';
 
 interface GuideTemplate {
   id: string;
@@ -122,10 +133,32 @@ const GUIDE_TEMPLATES: GuideTemplate[] = [
 ];
 
 export const GuidesPage: React.FC = () => {
-  const { addTrip, members, currentUserId, preferredCurrency, pushToast } = useApp();
+  const {
+    addTrip,
+    members,
+    currentUserId,
+    preferredCurrency,
+    pushToast,
+    customTemplates,
+    templatesLoading,
+    templatesError,
+    refreshCustomTemplates,
+    deleteCustomTemplate,
+    showConfirm,
+    setActiveNav,
+  } = useApp();
+  const [activeTab, setActiveTab] = useState<'explore' | 'my'>('explore');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
   const [likedIds, setLikedIds] = useState<string[]>([]);
+  const [previewTemplate, setPreviewTemplate] = useState<TripTemplate | null>(
+    null
+  );
+  const [editingTemplate, setEditingTemplate] = useState<TripTemplate | null>(
+    null
+  );
+  const [creatingBlankTemplate, setCreatingBlankTemplate] = useState(false);
+  const [usingTemplate, setUsingTemplate] = useState<TripTemplate | null>(null);
 
   const filtered = GUIDE_TEMPLATES.filter((g) => {
     const matchesCat = category === 'All' || g.category === category;
@@ -135,6 +168,17 @@ export const GuidesPage: React.FC = () => {
       g.title.toLowerCase().includes(q) ||
       g.region.toLowerCase().includes(q) ||
       g.summary.toLowerCase().includes(q);
+    return matchesCat && matchesQ;
+  });
+
+  const filteredCustom = customTemplates.filter((tpl) => {
+    const matchesCat = category === 'All' || tpl.category === category;
+    const q = query.trim().toLowerCase();
+    const matchesQ =
+      !q ||
+      tpl.name.toLowerCase().includes(q) ||
+      tpl.destination.toLowerCase().includes(q) ||
+      tpl.description.toLowerCase().includes(q);
     return matchesCat && matchesQ;
   });
 
@@ -227,15 +271,53 @@ export const GuidesPage: React.FC = () => {
             Trip Templates &amp; Starter Itineraries
           </h2>
           <p className="text-sm text-[#64748B] mt-0.5">
-            Start a new trip from curated multi-day itineraries with pre-estimated group budgets.
+            Start a new trip from curated guides or manage your own reusable custom trip templates.
           </p>
         </div>
+
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => setCreatingBlankTemplate(true)}
+        >
+          <Plus className="h-4 w-4" />
+          New Custom Template
+        </Button>
+      </div>
+
+      {/* Primary Section Tabs */}
+      <div className="flex items-center gap-2 border-b border-[#E2E8F0] pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('explore')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+            activeTab === 'explore'
+              ? 'bg-[#3B5BDB] text-white'
+              : 'bg-white border border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+          }`}
+        >
+          Explore Templates ({GUIDE_TEMPLATES.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('my')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+            activeTab === 'my'
+              ? 'bg-[#3B5BDB] text-white'
+              : 'bg-white border border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+          }`}
+        >
+          My Templates ({customTemplates.length})
+        </button>
       </div>
 
       {/* Filters & Search */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {['All', 'City & Rail', 'Coastal', 'Road Trip'].map((cat) => (
+          {(activeTab === 'explore'
+            ? ['All', 'City & Rail', 'Coastal', 'Road Trip']
+            : ['All', 'City & Rail', 'Coastal', 'Road Trip', 'Cultural', 'Adventure', 'Custom']
+          ).map((cat) => (
             <button
               key={cat}
               type="button"
@@ -257,18 +339,136 @@ export const GuidesPage: React.FC = () => {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search destination guides…"
+            placeholder={
+              activeTab === 'explore'
+                ? 'Search destination guides…'
+                : 'Search my templates…'
+            }
             aria-label="Search travel guides"
             className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E2E8F0] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
           />
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {activeTab === 'explore' ? (
+        filtered.length === 0 ? (
+          <EmptyState
+            icon={<BookOpen className="h-5 w-5" />}
+            title="No guides match your search"
+            description="Clear the search filter to browse all curated trip templates."
+            actionLabel="Reset Filters"
+            onAction={() => {
+              setQuery('');
+              setCategory('All');
+            }}
+          />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {filtered.map((guide) => {
+              const liked = likedIds.includes(guide.id);
+              const perPerson = guide.estimatedGroupTotal / 4;
+              return (
+                <Card key={guide.id} className="p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Badge variant="indigo">{guide.category}</Badge>
+                          <span className="text-xs font-medium text-[#64748B]">
+                            {guide.region}
+                          </span>
+                        </div>
+                        <h3 className="text-lg font-bold text-[#0F172A] mt-1.5">
+                          {guide.title}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleLike(guide.id)}
+                        aria-label={`Like ${guide.title}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-semibold cursor-pointer transition-colors ${
+                          liked
+                            ? 'bg-[#FFF1F2] border-[#FFE4E6] text-[#E11D48]'
+                            : 'bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A]'
+                        }`}
+                      >
+                        <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} />
+                        {guide.likes + (liked ? 1 : 0)}
+                      </button>
+                    </div>
+
+                    <p className="text-xs text-[#475569] leading-relaxed">
+                      {guide.summary}
+                    </p>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {guide.highlights.map((h) => (
+                        <span
+                          key={h}
+                          className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#F1F5F9] text-[#334155]"
+                        >
+                          {h}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-3 text-xs text-[#64748B] tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5" />
+                        {guide.daysCount}d
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="h-3.5 w-3.5" />
+                        {guide.stopsCount} stops
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
+                        <Users className="h-3.5 w-3.5 text-[#3B5BDB]" />
+                        ~{formatCurrency(
+                          convertCurrency(perPerson, guide.currency, preferredCurrency),
+                          preferredCurrency
+                        )}
+                        /person
+                      </span>
+                    </div>
+
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => handleCloneGuide(guide)}
+                    >
+                      <CopyPlus className="h-3.5 w-3.5" />
+                      Use Template
+                    </Button>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )
+      ) : templatesLoading && customTemplates.length === 0 ? (
+        <TripsPageSkeleton />
+      ) : templatesError && customTemplates.length === 0 ? (
+        <WorkspaceErrorState
+          title="Unable to load custom templates"
+          message={templatesError}
+          onRetry={() => void refreshCustomTemplates()}
+          retrying={templatesLoading}
+        />
+      ) : customTemplates.length === 0 ? (
         <EmptyState
           icon={<BookOpen className="h-5 w-5" />}
-          title="No guides match your search"
-          description="Clear the search filter to browse all collaborative trip templates."
+          title="No custom templates yet"
+          description="Open any trip and click 'Save as Template', or create a reusable template from scratch."
+          actionLabel="Browse My Trips"
+          onAction={() => setActiveNav('trips')}
+        />
+      ) : filteredCustom.length === 0 ? (
+        <EmptyState
+          icon={<BookOpen className="h-5 w-5" />}
+          title="No templates match your filters"
+          description="Clear the search filter or category to view your saved custom templates."
           actionLabel="Reset Filters"
           onAction={() => {
             setQuery('');
@@ -277,89 +477,164 @@ export const GuidesPage: React.FC = () => {
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {filtered.map((guide) => {
-            const liked = likedIds.includes(guide.id);
-            const perPerson = guide.estimatedGroupTotal / 4;
+          {filteredCustom.map((tpl) => {
+            const isOwner = !currentUserId || tpl.ownerId === currentUserId;
             return (
-              <Card key={guide.id} className="p-5 flex flex-col justify-between gap-4">
+              <Card
+                key={tpl.id}
+                className="p-5 flex flex-col justify-between gap-4"
+              >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <Badge variant="indigo">{guide.category}</Badge>
-                        <span className="text-xs font-medium text-[#64748B]">
-                          {guide.region}
-                        </span>
+                        <Badge variant="indigo">{tpl.category || 'Custom'}</Badge>
+                        <Badge
+                          variant={
+                            tpl.visibility === 'public' ? 'emerald' : 'neutral'
+                          }
+                        >
+                          {tpl.visibility === 'public' ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Globe className="h-3 w-3" />
+                              Public
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1">
+                              <Lock className="h-3 w-3" />
+                              Private
+                            </span>
+                          )}
+                        </Badge>
+                        {tpl.destination && (
+                          <span className="text-xs font-medium text-[#64748B]">
+                            {tpl.destination}
+                          </span>
+                        )}
                       </div>
-                      <h3 className="text-lg font-bold text-[#0F172A] mt-1.5">
-                        {guide.title}
+                      <h3 className="text-lg font-bold text-[#0F172A] mt-1.5 truncate">
+                        {tpl.name}
                       </h3>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleLike(guide.id)}
-                      aria-label={`Like ${guide.title}`}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-semibold cursor-pointer transition-colors ${
-                        liked
-                          ? 'bg-[#FFF1F2] border-[#FFE4E6] text-[#E11D48]'
-                          : 'bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A]'
-                      }`}
-                    >
-                      <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} />
-                      {guide.likes + (liked ? 1 : 0)}
-                    </button>
                   </div>
 
-                  <p className="text-xs text-[#475569] leading-relaxed">
-                    {guide.summary}
-                  </p>
+                  {tpl.description && (
+                    <p className="text-xs text-[#475569] leading-relaxed line-clamp-2">
+                      {tpl.description}
+                    </p>
+                  )}
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {guide.highlights.map((h) => (
-                      <span
-                        key={h}
-                        className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#F1F5F9] text-[#334155]"
-                      >
-                        {h}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-3 text-xs text-[#64748B] tabular-nums">
+                  <div className="flex items-center gap-3 flex-wrap text-xs text-[#64748B] tabular-nums">
                     <span className="inline-flex items-center gap-1">
                       <Calendar className="h-3.5 w-3.5" />
-                      {guide.daysCount}d
+                      {tpl.durationDays}d
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <MapPin className="h-3.5 w-3.5" />
-                      {guide.stopsCount} stops
+                      {tpl.stops.length}{' '}
+                      {tpl.stops.length === 1 ? 'stop' : 'stops'}
                     </span>
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
-                      <Users className="h-3.5 w-3.5 text-[#3B5BDB]" />
-                      ~{formatCurrency(
-                        convertCurrency(perPerson, guide.currency, preferredCurrency),
-                        preferredCurrency
+                    {tpl.estimatedBudget !== null &&
+                      tpl.estimatedBudget !== undefined && (
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
+                          <Wallet className="h-3.5 w-3.5 text-[#3B5BDB]" />
+                          Est.{' '}
+                          {formatCurrency(
+                            tpl.estimatedBudget,
+                            tpl.baseCurrency
+                          )}
+                        </span>
                       )}
-                      /person
-                    </span>
                   </div>
+                </div>
 
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => handleCloneGuide(guide)}
-                  >
-                    <CopyPlus className="h-3.5 w-3.5" />
-                    Use Template
-                  </Button>
+                <div className="pt-3 border-t border-[#F1F5F9] flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] text-[#64748B]">
+                    Updated {new Date(tpl.updatedAt).toLocaleDateString()}
+                  </span>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setPreviewTemplate(tpl)}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Preview
+                    </Button>
+                    {isOwner && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          aria-label={`Edit ${tpl.name}`}
+                          onClick={() => setEditingTemplate(tpl)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          aria-label={`Delete ${tpl.name}`}
+                          onClick={() =>
+                            showConfirm({
+                              title: 'Delete custom template?',
+                              description: `Delete "${tpl.name}"? Trips previously created from this template will not be affected.`,
+                              confirmLabel: 'Delete Template',
+                              variant: 'danger',
+                              onConfirm: () => void deleteCustomTemplate(tpl.id),
+                            })
+                          }
+                          className="text-[#E11D48] hover:bg-[#FFF1F2] hover:border-[#FECDD3]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setUsingTemplate(tpl)}
+                    >
+                      <CopyPlus className="h-3.5 w-3.5" />
+                      Use Template
+                    </Button>
+                  </div>
                 </div>
               </Card>
             );
           })}
         </div>
       )}
+
+      <TemplatePreviewModal
+        open={Boolean(previewTemplate)}
+        onClose={() => setPreviewTemplate(null)}
+        template={previewTemplate}
+        isOwner={
+          Boolean(previewTemplate) &&
+          (!currentUserId || previewTemplate?.ownerId === currentUserId)
+        }
+        onUseTemplate={(tpl) => setUsingTemplate(tpl)}
+        onEditTemplate={(tpl) => setEditingTemplate(tpl)}
+      />
+
+      <SaveTemplateModal
+        open={creatingBlankTemplate || Boolean(editingTemplate)}
+        onClose={() => {
+          setCreatingBlankTemplate(false);
+          setEditingTemplate(null);
+        }}
+        editingTemplate={editingTemplate}
+      />
+
+      <UseTemplateModal
+        open={Boolean(usingTemplate)}
+        onClose={() => setUsingTemplate(null)}
+        template={usingTemplate}
+      />
     </div>
   );
 };

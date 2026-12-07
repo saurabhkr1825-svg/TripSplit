@@ -11,6 +11,8 @@ const REALTIME_TABLES = [
   'expense_splits',
   'settlements',
   'activity_logs',
+  'trip_templates',
+  'trip_template_stops',
 ] as const;
 
 export function subscribeToWorkspaceRealtime(
