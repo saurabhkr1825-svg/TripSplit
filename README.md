@@ -26,7 +26,7 @@
 15. [Vercel Deployment](#vercel-deployment)
 16. [Sample Rajasthan Trip Scenario](#sample-rajasthan-trip-scenario)
 17. [Screenshots](#screenshots)
-18. [Known Limitations](#known-limitations)
+18. [Known Limitations and Future Improvements](#known-limitations-and-future-improvements)
 
 ---
 
@@ -441,10 +441,25 @@ End-to-end walkthrough verifying TripSplit's collaboration, route, and financial
 
 ---
 
-## Known Limitations
+## Known Limitations and Future Improvements
 
-- **Header Notifications Feed (`NotificationsPopover`)**: `activity_logs` are persisted in Supabase Postgres and rendered on the Dashboard activity feed across collaborators, whereas the header bell `NotificationsPopover` currently displays in-memory client notifications (populated only in local dev demo mode and empty in Cloud Mode).
-- **Exchange Rates**: Multi-currency conversion uses baseline reference rates (`CURRENCY_META`) combined with user-editable FX rate fields (`exchangeRateToBase`) snapshotted per expense/settlement rather than fetching live FX market feeds.
-- **Member Join Timestamp UI**: `joined_at` is set dynamically by PostgreSQL when creating a trip or accepting an invite (`now()`). While admins can mark members as `departed` (`left_at`) or `inactive` in `TripMembersModal`, the UI does not provide a manual backfill date picker for `joined_at`.
-- **Settlement Solver Heuristic**: `simplifyDebts` uses exact 1-to-1 pair matching followed by $O(N \log N)$ greedy matching (guaranteed $\le N - 1$ transfers for $N$ non-zero balances) rather than exponential subset-sum partitioning across 3+ member subsets.
-- **Offline / No-Backend Mode Restricted to Dev**: Demo data is intentionally blocked in production builds (`import.meta.env.PROD`); production requires live Supabase credentials.
+### Current Limitations
+
+- **Routing (`src/utils/geo.ts`)**: `computeRouteLeg` queries the public OSRM routing API (`router.project-osrm.org/route/v1/driving`) only when a leg's transport mode is `drive`. Non-driving modes (`flight`, `train`, `ferry`, `walk`, `transit`) and failed driving requests fall back to straight-line Haversine distance (`estimateStraightLineRoute`) using fixed heuristic speeds rather than live transit schedules, pedestrian graphs, or flight timetables.
+- **Geocoding & Maps (`src/utils/geo.ts`, `InteractiveRouteMap.tsx`)**: Place autocomplete (`searchPlaces`) relies on OpenStreetMap Nominatim (throttled client-side to 1 request/second with session caching), and interactive map tiles load from `tile.openstreetmap.org`. Rate limits, outages, or lack of internet connectivity affect map/search loading, though users can enter coordinates manually.
+- **Currency Conversion (`src/utils/currency.ts`, `QuickExpenseModal.tsx`)**: Default cross-currency conversion uses a static reference table (`CURRENCY_META` across 10 currencies) combined with user-editable FX rate inputs snapshotted per expense/settlement. Snapshotted rates are accounting estimates and may differ from live bank, card, or payment-provider FX rates; conversion does not execute an actual financial exchange.
+- **Payments (`SettlementModal.tsx`, `BalancesAndSettlements.tsx`)**: Settlement plans compute suggested peer-to-peer transfers and store payment method labels (`Wise`, `Venmo`, `Bank Transfer`, `Cash`, `Card`) with `pending` or `confirmed` status. TripSplit does not connect to banks, UPI, Stripe, or wallet APIs—members settle externally and record/confirm transfers in the ledger.
+- **Notifications (`NotificationsPopover.tsx`, `AppContext.tsx`)**: Collaborative actions persist to `activity_logs` (shown in the Dashboard activity feed) and surface interactive toast banners (`ToastContainer`). The header bell (`NotificationsPopover`) renders client-side in-memory `notifications` (seeded only in non-production demo mode; empty in production Cloud Mode), and the app does not send Web Push, SMS, or transactional notification emails beyond Supabase Auth email confirmation.
+- **Collaboration & Offline Access (`realtimeService.ts`, `AppContext.tsx`)**: Supabase Realtime (`postgres_changes` debounced at `250 ms`) triggers workspace re-fetches across active trip members, while row updates follow standard database last-write-wins persistence without field-level CRDT merging or optimistic version locks. Production builds require live Supabase connectivity and do not provide an offline IndexedDB write queue or service-worker cache.
+- **Mobile Experience (`AppShell.tsx`, `GetAppMenuButton.tsx`)**: TripSplit is a responsive web application tailored for desktop and mobile viewports (with a collapsible mobile drawer). No native iOS/Android mobile binary or installable PWA offline runtime is implemented (`GetAppMenuButton` renders a UI companion preview menu only).
+- **Member Join Timestamp & Solver Heuristic (`TripMembersModal.tsx`, `settlements.ts`)**: `joined_at` is set dynamically by PostgreSQL on trip creation or invite redemption (`now()`); admins can mark members `departed` (`left_at`) or `inactive` in the UI, but there is no manual `joined_at` backfill date picker. Debt simplification (`simplifyDebts`) uses exact 1-to-1 pair cancellation followed by $O(N \log N)$ greedy matching (guaranteed $\le N - 1$ transfers for $N$ non-zero balances) rather than exponential subset-sum partitioning.
+- **External Dependencies**: Production availability depends on third-party infrastructure: **Supabase** (PostgreSQL, Auth, RLS, Realtime), **Vercel** (hosting and SPA routing), **OpenStreetMap Tiles**, **Nominatim**, and **Project OSRM**.
+
+### Future Improvements
+
+- **Live Multi-Modal Routing & Map Caching**: Add dedicated walking/cycling/transit routing profiles alongside offline tile/route caching via a PWA service worker.
+- **Live FX Rate Sync**: Fetch and refresh daily/live reference exchange rates while preserving immutable per-expense FX snapshots.
+- **Database-Backed & Multi-Channel Notifications**: Persist per-user unread notifications in PostgreSQL (driven by `activity_logs` or triggers) with optional Web Push and email digests.
+- **Payment Deep-Links & Settlement Requests**: Add UPI / Wise / Venmo payment deep-links with optional receipt attachments and receiver-side confirmation requests.
+- **Optimistic Concurrency & Admin Date Controls**: Add row version checks (`updated_at` / version guards) for concurrent edits and an optional admin control to adjust member `joined_at` dates when onboarding existing groups.
+- **Offline Sync Queue**: Add IndexedDB local queuing with background reconciliation so travelers can log stops and expenses in low-connectivity regions.
