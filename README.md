@@ -414,7 +414,30 @@ End-to-end walkthrough verifying TripSplit's collaboration, route, and financial
 
 ## Screenshots
 
-Screenshots are not yet checked into the repository. See [`screenshots/README.md`](./screenshots/README.md) for the exact list of 6 live-app screenshots to capture (Dashboard, Itinerary, Route Map, Expense Ledger & Split Modal, Member Balances & Settlements, and Analytics Dashboard).
+## Application Screenshots
+
+### Dashboard
+![Dashboard](screenshots/dashboard.png)
+
+### Trip Management
+![My Trips](screenshots/my-trips.png)
+
+### Itinerary and Route Map
+![Itinerary Map](screenshots/itinerary-map.png)
+
+### Expense Tracking
+![Expense Overview](screenshots/expense-overview.png)
+
+![Expense Ledger](screenshots/expense-ledger.png)
+
+### Balances and Settlement
+![Balances](screenshots/balances-settlement.png)
+
+### Analytics
+![Analytics](screenshots/analytics-overview.png)
+
+### Trip Templates
+![Trip Templates](screenshots/trip-templates.png)
 
 ---
 
