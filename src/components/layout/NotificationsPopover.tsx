@@ -67,7 +67,12 @@ export const NotificationsPopover: React.FC = () => {
           </div>
 
           <div className="max-h-80 overflow-y-auto divide-y divide-[#F1F5F9]">
-            {notifications.map((n) => (
+            {notifications.length === 0 ? (
+              <div className="px-4 py-6 text-center text-xs text-[#64748B]">
+                No notifications yet.
+              </div>
+            ) : (
+              notifications.map((n) => (
               <button
                 key={n.id}
                 type="button"
@@ -101,7 +106,8 @@ export const NotificationsPopover: React.FC = () => {
                   </p>
                 </div>
               </button>
-            ))}
+              ))
+            )}
           </div>
         </div>
       )}

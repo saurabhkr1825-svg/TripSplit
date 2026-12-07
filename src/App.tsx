@@ -32,14 +32,14 @@ import { hasAuthCallbackParams } from './services/authService';
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { isCloudMode, authLoading, isAuthenticated } = useApp();
+  const { isDemoMode, authLoading, isAuthenticated } = useApp();
   const location = useLocation();
 
-  if (isCloudMode && authLoading) {
+  if (!isDemoMode && authLoading) {
     return <DashboardSkeleton />;
   }
 
-  if (isCloudMode && !isAuthenticated) {
+  if (!isDemoMode && !isAuthenticated) {
     if (hasAuthCallbackParams(location.search, location.hash)) {
       return (
         <Navigate
@@ -56,21 +56,68 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
 };
 
 const FallbackRoute: React.FC = () => {
-  const { isCloudMode, authLoading, isAuthenticated } = useApp();
+  const { isDemoMode, authLoading, isAuthenticated } = useApp();
 
-  if (isCloudMode && authLoading) {
+  if (!isDemoMode && authLoading) {
     return <DashboardSkeleton />;
   }
 
-  if (isCloudMode && !isAuthenticated) {
+  if (!isDemoMode && !isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
 
   return <NotFoundPage />;
 };
 
+const ConfigurationErrorView: React.FC<{ message: string }> = ({ message }) => (
+  <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div
+      role="alert"
+      className="w-full max-w-lg rounded-2xl border border-[#FECDD3] bg-white p-6 sm:p-8 shadow-sm space-y-4"
+    >
+      <div className="space-y-1">
+        <p className="text-xs font-bold uppercase tracking-wider text-[#E11D48]">
+          Production Configuration Required
+        </p>
+        <h1 className="text-xl font-extrabold text-[#0F172A]">
+          TripSplit Cloud Backend Is Not Configured
+        </h1>
+      </div>
+      <p className="text-sm text-[#475569] leading-relaxed">{message}</p>
+      <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 text-xs text-[#334155] space-y-1.5">
+        <p className="font-semibold text-[#0F172A]">
+          Verify your production deployment settings:
+        </p>
+        <ul className="list-disc pl-4 space-y-1">
+          <li>
+            Set <code>VITE_SUPABASE_URL</code> and{' '}
+            <code>VITE_SUPABASE_ANON_KEY</code> in your hosting environment
+            variables (e.g. Vercel Project Settings → Environment Variables).
+          </li>
+          <li>
+            Confirm your project Root Directory points to <code>app</code> and
+            trigger a fresh build/redeploy so Vite embeds the environment variables.
+          </li>
+        </ul>
+      </div>
+      <button
+        type="button"
+        onClick={() => window.location.reload()}
+        className="inline-flex items-center justify-center h-10 px-4 rounded-xl bg-[#3B5BDB] text-white text-sm font-semibold hover:bg-[#364FC7] transition-colors cursor-pointer"
+      >
+        Retry Connection
+      </button>
+    </div>
+  </div>
+);
+
 export const AppRoutes: React.FC = () => {
-  const { trips, inviteModalTripId, closeInviteModal } = useApp();
+  const { trips, inviteModalTripId, closeInviteModal, configError } = useApp();
+
+  if (configError) {
+    return <ConfigurationErrorView message={configError} />;
+  }
+
   const inviteModalTrip = inviteModalTripId
     ? trips.find((t) => t.id === inviteModalTripId) ?? null
     : null;

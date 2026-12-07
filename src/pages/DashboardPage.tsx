@@ -26,7 +26,7 @@ import { Avatar, AvatarStack } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { WorkspaceErrorState } from '../components/ui/EmptyState';
+import { EmptyState, WorkspaceErrorState } from '../components/ui/EmptyState';
 import { DashboardSkeleton } from '../components/ui/Skeleton';
 import { GetAppMenuButton } from '../components/layout/GetAppMenuButton';
 
@@ -253,8 +253,17 @@ export const DashboardPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {visibleTrips.map((trip) => {
+          {visibleTrips.length === 0 ? (
+            <EmptyState
+              icon={<Compass className="h-6 w-6" />}
+              title="No trips yet"
+              description="Create your first collaborative trip to build a day-by-day itinerary and split expenses cleanly with your group."
+              actionLabel="Create Your First Trip"
+              onAction={() => setCreateTripModalOpen(true)}
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {visibleTrips.map((trip) => {
               const tripMembers = members.filter((m) =>
                 trip.memberIds.includes(m.id)
               );
@@ -390,7 +399,8 @@ export const DashboardPage: React.FC = () => {
                 </Card>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Right: Recent Collaborative Activity */}
@@ -434,7 +444,12 @@ export const DashboardPage: React.FC = () => {
             </div>
 
             <div className="divide-y divide-[#F1F5F9]">
-              {filteredActivities.slice(0, 6).map((act) => {
+              {filteredActivities.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[#64748B]">
+                  No activity yet. Trips, stops, expenses, and settlements will appear here.
+                </p>
+              ) : (
+                filteredActivities.slice(0, 6).map((act) => {
                 const actor = getMemberById(members, act.actorId);
                 const trip = trips.find((t) => t.id === act.tripId);
                 return (
@@ -463,7 +478,8 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
 
             <Button

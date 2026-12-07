@@ -8,7 +8,7 @@ import { Card } from '../components/ui/Card';
 
 export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => {
   const {
-    isCloudMode,
+    isDemoMode,
     isAuthenticated,
     authLoading,
     signIn,
@@ -38,7 +38,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
     setConfirmationNotice('');
   }, [mode]);
 
-  if (isCloudMode && authLoading) {
+  if (!isDemoMode && authLoading) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center py-6 animate-fade-in">
         <Card className="w-full max-w-md p-8 flex flex-col items-center gap-3 text-center">
@@ -54,7 +54,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
     );
   }
 
-  if (isCloudMode && !authLoading && isAuthenticated && !submitting) {
+  if (!isDemoMode && !authLoading && isAuthenticated && !submitting) {
     return <Navigate to={redirectTarget} replace />;
   }
 
@@ -74,7 +74,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
       return;
     }
 
-    if (!isCloudMode) {
+    if (isDemoMode) {
       pushToast({
         type: 'success',
         title: isRegister ? 'Account ready (Local Demo)' : 'Signed in (Local Demo)',
@@ -129,7 +129,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
           </p>
         </div>
 
-        {!isCloudMode && (
+        {isDemoMode && (
           <div className="rounded-xl bg-[#F8FAFF] border border-[#DBE4FF] px-3 py-2 text-[11px] text-[#334155]">
             Running in <strong>Local Demo Mode</strong>. Configure{' '}
             <code>VITE_SUPABASE_URL</code> and{' '}

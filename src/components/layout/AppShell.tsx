@@ -84,13 +84,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
     currentUser,
     isSyncing,
     triggerSyncPreview,
-    isCloudMode,
+    isDemoMode,
     isAuthenticated,
     authLoading,
   } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const showWorkspaceChrome = !isCloudMode || (isAuthenticated && !authLoading);
+  const showWorkspaceChrome = isDemoMode || (isAuthenticated && !authLoading);
 
   const selectedTrip = trips.find((t) => t.id === selectedTripId);
 

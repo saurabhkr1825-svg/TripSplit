@@ -11,7 +11,7 @@ export const ProfilePopover: React.FC = () => {
     setActiveNav,
     resetDemoData,
     showConfirm,
-    isCloudMode,
+    isDemoMode,
     signOut,
   } = useApp();
   const [open, setOpen] = useState(false);
@@ -52,7 +52,7 @@ export const ProfilePopover: React.FC = () => {
             <p className="text-xs text-[#64748B] truncate">{currentUser.email}</p>
           </div>
 
-          {!isCloudMode && (
+          {isDemoMode && (
             <div className="px-2 py-2 border-b border-[#E2E8F0]">
               <div className="px-2 py-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
                 <Users className="h-3 w-3" />
@@ -99,7 +99,7 @@ export const ProfilePopover: React.FC = () => {
               <Settings className="h-3.5 w-3.5 text-[#64748B]" />
               Workspace Settings
             </button>
-            {isCloudMode ? (
+            {!isDemoMode ? (
               <button
                 type="button"
                 onClick={() => {

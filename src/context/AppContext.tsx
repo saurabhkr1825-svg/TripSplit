@@ -52,7 +52,12 @@ import {
   migrateStopsWithSeedGeo,
   transitSegmentFromRoute,
 } from '../utils/geo';
-import { getSupabaseClient, isSupabaseActive } from '../lib/supabase';
+import {
+  getSupabaseClient,
+  getSupabaseConfigStatus,
+  isProductionBuild,
+  isSupabaseActive,
+} from '../lib/supabase';
 import {
   AuthResult,
   ensureProfileForUser,
@@ -186,6 +191,8 @@ export interface ConfirmState {
 
 interface AppState {
   isCloudMode: boolean;
+  isDemoMode: boolean;
+  configError: string | null;
   authLoading: boolean;
   isAuthenticated: boolean;
   dataLoading: boolean;
@@ -405,8 +412,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const isProduction = isProductionBuild();
   const isCloudMode = isSupabaseActive();
-  const persisted = isCloudMode ? {} : loadPersisted();
+  const isDemoMode = !isProduction && !isCloudMode;
+  const configStatus = getSupabaseConfigStatus();
+  const configError =
+    isProduction && !isCloudMode
+      ? configStatus.error ??
+        'Missing or invalid Supabase configuration. Production builds require VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
+      : null;
+  const persisted = isDemoMode ? loadPersisted() : {};
 
   const [authLoading, setAuthLoading] = useState<boolean>(isCloudMode);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
@@ -416,7 +431,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     useState<boolean>(false);
 
   const [currentUserId, setCurrentUserId] = useState<string>(
-    isCloudMode ? '' : persisted.currentUserId ?? 'm1'
+    isDemoMode ? persisted.currentUserId ?? 'm1' : ''
   );
   const [preferredCurrency, setPreferredCurrencyState] =
     useState<CurrencyCode>(persisted.preferredCurrency ?? 'USD');
@@ -427,25 +442,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const selectedTripId: string | null = tripIdFromPathname(location.pathname);
 
   const [members, setMembers] = useState<Member[]>(
-    isCloudMode ? [] : INITIAL_MEMBERS
+    isDemoMode ? INITIAL_MEMBERS : []
   );
   const [trips, setTrips] = useState<Trip[]>(
-    isCloudMode ? [] : persisted.trips ?? SEED_TRIPS_WITH_MEMBERS
+    isDemoMode ? persisted.trips ?? SEED_TRIPS_WITH_MEMBERS : []
   );
   const [expenses, setExpenses] = useState<Expense[]>(
-    isCloudMode ? [] : persisted.expenses ?? INITIAL_EXPENSES
+    isDemoMode ? persisted.expenses ?? INITIAL_EXPENSES : []
   );
   const [settlements, setSettlements] = useState<Settlement[]>(
-    isCloudMode ? [] : persisted.settlements ?? INITIAL_SETTLEMENTS
+    isDemoMode ? persisted.settlements ?? INITIAL_SETTLEMENTS : []
   );
   const [invites, setInvites] = useState<TripInvite[]>(
-    isCloudMode ? [] : persisted.invites ?? []
+    isDemoMode ? persisted.invites ?? [] : []
   );
   const [activities, setActivities] = useState<ActivityItem[]>(
-    isCloudMode ? [] : persisted.activities ?? INITIAL_ACTIVITIES
+    isDemoMode ? persisted.activities ?? INITIAL_ACTIVITIES : []
   );
   const [notifications, setNotifications] = useState<NotificationItem[]>(
-    isCloudMode ? [] : persisted.notifications ?? INITIAL_NOTIFICATIONS
+    isDemoMode ? persisted.notifications ?? INITIAL_NOTIFICATIONS : []
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -536,13 +551,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         inFlightHydrationRef.current = null;
         setAuthUserId(null);
         setCurrentUserId('');
+        setPreferredCurrencyState('USD');
+        setLanguageState('en');
         setMembers([]);
         setTrips([]);
         setExpenses([]);
         setSettlements([]);
         setInvites([]);
         setActivities([]);
+        setNotifications([]);
         setInviteModalTripId(null);
+        setEditingTrip(null);
+        setCreateTripModalOpenState(false);
+        setQuickExpenseModal({ open: false, editingExpense: null });
         setWorkspaceError(null);
         setHasPendingLocalMigration(false);
         setAuthLoading(false);
@@ -565,6 +586,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       hydratedUserIdRef.current = user.id;
+      setMembers([]);
+      setTrips([]);
+      setExpenses([]);
+      setSettlements([]);
+      setInvites([]);
+      setActivities([]);
+      setNotifications([]);
+      setInviteModalTripId(null);
+      setWorkspaceError(null);
 
       const task = (async () => {
         try {
@@ -674,9 +704,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     document.documentElement.lang = language;
   }, [language]);
 
-  // Persist local demo state ONLY when running in local demo mode
+  // Persist local demo state ONLY when running in non-production local demo mode
   useEffect(() => {
-    if (isCloudMode) return;
+    if (!isDemoMode) return;
     try {
       const payload: PersistedPayload = {
         currentUserId,
@@ -694,7 +724,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       // ignore storage quota issues
     }
   }, [
-    isCloudMode,
+    isDemoMode,
     currentUserId,
     preferredCurrency,
     language,
@@ -709,7 +739,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   // Keyboard shortcut 'e' for quick expense when not typing in an input
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isCloudMode && !authUserId) return;
+      if (!isDemoMode && !authUserId) return;
       const target = e.target as HTMLElement | null;
       const isInput =
         target &&
@@ -730,7 +760,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isCloudMode, authUserId, selectedTripId, trips]);
+  }, [isDemoMode, authUserId, selectedTripId, trips]);
 
   const fallbackMember: Member = {
     id: currentUserId,
@@ -901,7 +931,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const switchCurrentUser = (memberId: string) => {
-    if (isCloudMode) return;
+    if (!isDemoMode) return;
     setCurrentUserId(memberId);
     const member = members.find((m) => m.id === memberId);
     if (member) {
@@ -2650,7 +2680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const resetDemoData = () => {
-    if (isCloudMode) return;
+    if (!isDemoMode) return;
     localStorage.removeItem(STORAGE_KEY);
     setCurrentUserId('m1');
     setPreferredCurrencyState('USD');
@@ -2668,12 +2698,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
-  const isAuthenticated = isCloudMode ? Boolean(authUserId) : true;
+  const isAuthenticated = isDemoMode ? true : Boolean(authUserId);
 
   return (
     <AppContext.Provider
       value={{
         isCloudMode,
+        isDemoMode,
+        configError,
         authLoading,
         isAuthenticated,
         dataLoading,

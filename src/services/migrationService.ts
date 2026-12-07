@@ -10,6 +10,9 @@ import {
 
 const LEGACY_STORAGE_KEY = 'tripsplit_state_v1';
 const SEED_TRIP_IDS = new Set(INITIAL_TRIPS.map((t) => t.id));
+const SEED_TRIP_TITLES = new Set(
+  INITIAL_TRIPS.map((t) => t.title.trim().toLowerCase())
+);
 
 export interface LocalBackupPayload {
   trips: Trip[];
@@ -22,7 +25,9 @@ export function readLocalTripsForMigration(): LocalBackupPayload | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<LocalBackupPayload>;
     const customTrips = (parsed.trips ?? []).filter(
-      (t) => !SEED_TRIP_IDS.has(t.id)
+      (t) =>
+        !SEED_TRIP_IDS.has(t.id) &&
+        !SEED_TRIP_TITLES.has((t.title ?? '').trim().toLowerCase())
     );
     if (customTrips.length === 0) return null;
     return {

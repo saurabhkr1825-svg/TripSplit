@@ -11,8 +11,12 @@ import {
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { SupabaseClient } from '@supabase/supabase-js';
-import { setSupabaseClientForTesting } from '../lib/supabase';
-import { AppProvider } from '../context/AppContext';
+import {
+  setProductionModeForTesting,
+  setSupabaseClientForTesting,
+  setSupabaseConfigOverrideForTesting,
+} from '../lib/supabase';
+import { AppProvider, useApp } from '../context/AppContext';
 import { AppRoutes } from '../App';
 import {
   acceptTripInviteInDb,
@@ -1745,5 +1749,236 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
     );
     expect(balances.find((b) => b.memberId === 'user-a')?.netBalance).toBe(300);
     expect(balances.find((b) => b.memberId === 'user-b')?.netBalance).toBe(-300);
+  });
+});
+
+describe('Production data rules, isolation & demo reset guardrails', () => {
+  let harness: MockSupabaseHarness;
+
+  beforeEach(() => {
+    cleanup();
+    localStorage.clear();
+    setProductionModeForTesting(null);
+    setSupabaseConfigOverrideForTesting(null);
+    harness = new MockSupabaseHarness();
+    harness.seedUser({
+      id: 'user-a',
+      email: 'alice@tripsplit.dev',
+      password: 'password123',
+      name: 'Alice Admin',
+    });
+    harness.seedUser({
+      id: 'user-b',
+      email: 'bob@tripsplit.dev',
+      password: 'password123',
+      name: 'Bob Member',
+    });
+  });
+
+  afterEach(() => {
+    setSupabaseClientForTesting(null);
+    setProductionModeForTesting(null);
+    setSupabaseConfigOverrideForTesting(null);
+    vi.restoreAllMocks();
+  });
+
+  it('never seeds demo data in production and shows explicit configuration error when Supabase env vars are missing or placeholders', async () => {
+    setProductionModeForTesting(true);
+    setSupabaseClientForTesting(null);
+
+    // 1. Missing env vars
+    setSupabaseConfigOverrideForTesting({ url: '', anonKey: '' });
+    const missingRender = renderCloudAppAt('/');
+
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(/Production Configuration Required/i);
+      expect(alert).toHaveTextContent(/Missing Supabase environment variables/i);
+    });
+    expect(screen.queryByText(/Amalfi Coast & Rome/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Alex Chen/i)).not.toBeInTheDocument();
+    expect(localStorage.getItem('tripsplit_state_v1')).toBeNull();
+    missingRender.unmount();
+
+    // 2. Placeholder env vars from .env.example
+    setSupabaseConfigOverrideForTesting({
+      url: 'https://your-project-ref.supabase.co',
+      anonKey: 'your-supabase-anon-or-publishable-key',
+    });
+    renderCloudAppAt('/settings');
+
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(
+        /Placeholder Supabase environment variables detected/i
+      );
+    });
+    expect(screen.queryByText(/Restore Sample Trip Data/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tokyo & Kyoto Autumn/i)).not.toBeInTheDocument();
+    expect(localStorage.getItem('tripsplit_state_v1')).toBeNull();
+  });
+
+  it('gives new authenticated users in production a genuine empty workspace without demo trips or demo reset controls', async () => {
+    setProductionModeForTesting(true);
+    setSupabaseClientForTesting(harness.createClient());
+    harness.setSession('user-a');
+
+    // Even if stale pre-deploy localStorage demo data existed, production ignores it
+    localStorage.setItem(
+      'tripsplit_state_v1',
+      JSON.stringify({
+        trips: [{ id: 'trip-amalfi', title: 'Amalfi Coast & Rome', stops: [], memberIds: ['m1'] }],
+      })
+    );
+
+    const ProbeResetGuard: React.FC = () => {
+      const { resetDemoData, isDemoMode, trips } = useApp();
+      return (
+        <div>
+          <span data-testid="demo-flag">{String(isDemoMode)}</span>
+          <span data-testid="trip-count">{trips.length}</span>
+          <button type="button" onClick={resetDemoData}>
+            Probe Reset
+          </button>
+        </div>
+      );
+    };
+
+    const firstMount = render(
+      <MemoryRouter initialEntries={['/']}>
+        <AppProvider>
+          <AppRoutes />
+          <ProbeResetGuard />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('No trips yet')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /Create Your First Trip/i })
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('demo-flag')).toHaveTextContent('false');
+    expect(screen.getByTestId('trip-count')).toHaveTextContent('0');
+    expect(screen.queryByText(/Amalfi Coast & Rome/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tokyo & Kyoto Autumn/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Banff Alpine Road Trip/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Alex Chen/i)).not.toBeInTheDocument();
+
+    // Calling resetDemoData programmatically in production must be a no-op
+    fireEvent.click(screen.getByRole('button', { name: 'Probe Reset' }));
+    expect(screen.queryByText(/Demo workspace restored/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('trip-count')).toHaveTextContent('0');
+
+    // Navigate to Settings and verify Restore Sample Trip Data is completely absent
+    firstMount.unmount();
+    const settingsMount = renderCloudAppAt('/settings');
+
+    await waitFor(() => {
+      expect(screen.getByText('Cloud Account & Sync')).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText(/Restore Sample Trip Data/i)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Reset Demo Data/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Collaborative Group Roster/i)
+    ).not.toBeInTheDocument();
+
+    // Open ProfilePopover and verify demo switcher & reset are absent
+    fireEvent.click(
+      screen.getByRole('button', { name: /Account and perspective switcher/i })
+    );
+    expect(screen.queryByText(/Reset Sample Data/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Preview as Traveler/i)).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole('button', { name: /Sign Out/i }).length
+    ).toBeGreaterThan(0);
+
+    // Refresh (unmount + remount at /) never restores demo data
+    settingsMount.unmount();
+    renderCloudAppAt('/');
+    await waitFor(() => {
+      expect(screen.getByText('No trips yet')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Amalfi Coast & Rome/i)).not.toBeInTheDocument();
+  });
+
+  it('clears user-specific workspace state on logout and isolates trips between User A and User B', async () => {
+    setProductionModeForTesting(true);
+    setSupabaseClientForTesting(harness.createClient());
+
+    // User A creates a private trip
+    harness.setSession('user-a');
+    await createTripInDb({
+      title: 'Alice Private Sahara Route',
+      subtitle: 'Private expedition',
+      region: 'Morocco',
+      mapTheme: 'coastal',
+      startDate: '2026-11-01',
+      endDate: '2026-11-04',
+      status: 'active',
+      baseCurrency: 'USD',
+      budget: 1800,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-11-01', label: 'Nov 1', summary: 'Arrival' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const userARender = renderCloudAppAt('/settings');
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Alice Private Sahara Route')
+      ).toBeInTheDocument();
+    });
+
+    // User A signs out -> state clears and redirects to /login
+    fireEvent.click(screen.getByRole('button', { name: /Sign Out/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText('Alice Private Sahara Route')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Running in Local Demo Mode/i)
+    ).not.toBeInTheDocument();
+    userARender.unmount();
+
+    // Refresh while signed out still stays at /login with no demo or User A data
+    const unauthRefresh = renderCloudAppAt('/trips');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText('Alice Private Sahara Route')
+    ).not.toBeInTheDocument();
+    unauthRefresh.unmount();
+
+    // User B signs in -> sees empty workspace, zero access to User A's trip or demo trips
+    harness.setSession('user-b');
+    renderCloudAppAt('/');
+
+    await waitFor(() => {
+      expect(screen.getByText('No trips yet')).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText('Alice Private Sahara Route')
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Amalfi Coast & Rome/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Welcome back, Bob/i)).toBeInTheDocument();
   });
 });

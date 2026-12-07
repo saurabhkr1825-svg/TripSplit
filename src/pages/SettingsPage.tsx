@@ -24,7 +24,7 @@ export const SettingsPage: React.FC = () => {
     setPreferredCurrency,
     resetDemoData,
     showConfirm,
-    isCloudMode,
+    isDemoMode,
     hasPendingLocalMigration,
     importLocalTrips,
     signOut,
@@ -119,7 +119,7 @@ export const SettingsPage: React.FC = () => {
         </Card>
 
         {/* Active Traveler Perspective or Cloud Account & Sync */}
-        {isCloudMode ? (
+        {!isDemoMode ? (
           <Card className="p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -233,7 +233,7 @@ export const SettingsPage: React.FC = () => {
         )}
       </div>
 
-      {!isCloudMode && (
+      {isDemoMode && (
         <Card className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h3 className="text-sm font-bold text-[#0F172A]">
