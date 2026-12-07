@@ -28,6 +28,13 @@ import {
   getExchangeRate,
 } from '../utils/currency';
 import { generateTripDays } from '../utils/dates';
+import {
+  computeRouteLeg,
+  estimateStraightLineRoute,
+  hasValidCoordinates,
+  migrateStopsWithSeedGeo,
+  transitSegmentFromRoute,
+} from '../utils/geo';
 
 export type NavSection =
   | 'dashboard'
@@ -213,7 +220,20 @@ function loadPersisted(): Partial<PersistedPayload> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as Partial<PersistedPayload>;
+    const parsed = JSON.parse(raw) as Partial<PersistedPayload>;
+    if (Array.isArray(parsed.trips)) {
+      const seedStopsByTrip = new Map(
+        INITIAL_TRIPS.map((t) => [t.id, t.stops])
+      );
+      parsed.trips = parsed.trips.map((trip) => {
+        const seedStops = seedStopsByTrip.get(trip.id) ?? [];
+        return {
+          ...trip,
+          stops: migrateStopsWithSeedGeo(trip.stops ?? [], seedStops),
+        };
+      });
+    }
+    return parsed;
   } catch {
     return {};
   }
@@ -758,7 +778,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const refreshDriveLegsAsync = useCallback(
+    (tripId: string, stops: ItineraryStop[]) => {
+      const ordered = [...stops].sort(
+        (a, b) => a.dayIndex - b.dayIndex || a.order - b.order
+      );
+      for (let idx = 0; idx < ordered.length - 1; idx++) {
+        const curr = ordered[idx];
+        const next = ordered[idx + 1];
+        if (
+          curr.transitToNext?.mode === 'drive' &&
+          hasValidCoordinates(curr) &&
+          hasValidCoordinates(next)
+        ) {
+          void computeRouteLeg(curr, next, 'drive').then((leg) => {
+            if (leg.source !== 'osrm') return;
+            setTrips((prev) =>
+              prev.map((t) => {
+                if (t.id !== tripId) return t;
+                return {
+                  ...t,
+                  stops: t.stops.map((s) => {
+                    if (s.id !== curr.id || s.transitToNext?.mode !== 'drive') {
+                      return s;
+                    }
+                    return {
+                      ...s,
+                      transitToNext: transitSegmentFromRoute(
+                        leg,
+                        s.transitToNext?.notes
+                      ),
+                    };
+                  }),
+                };
+              })
+            );
+          });
+        }
+      }
+    },
+    []
+  );
+
+  const recalculateStopEstimates = (stops: ItineraryStop[]): ItineraryStop[] => {
+    const ordered = [...stops].sort(
+      (a, b) => a.dayIndex - b.dayIndex || a.order - b.order
+    );
+    const updatedById = new Map<string, ItineraryStop>();
+
+    for (let idx = 0; idx < ordered.length; idx++) {
+      const curr = ordered[idx];
+      const next = idx < ordered.length - 1 ? ordered[idx + 1] : undefined;
+      if (
+        next &&
+        curr.transitToNext &&
+        hasValidCoordinates(curr) &&
+        hasValidCoordinates(next)
+      ) {
+        const est = estimateStraightLineRoute(
+          curr,
+          next,
+          curr.transitToNext.mode
+        );
+        updatedById.set(curr.id, {
+          ...curr,
+          transitToNext: transitSegmentFromRoute(est, curr.transitToNext.notes),
+        });
+      } else {
+        updatedById.set(curr.id, curr);
+      }
+    }
+
+    return stops.map((s) => updatedById.get(s.id) ?? s);
+  };
+
   const addItineraryStop: AppContextValue['addItineraryStop'] = (tripId, stop) => {
+    let nextStopsSnapshot: ItineraryStop[] = [];
     setTrips((prev) =>
       prev.map((trip) => {
         if (trip.id !== tripId) return trip;
@@ -768,9 +863,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: `stop-${Date.now()}`,
           order: dayStops.length,
         };
-        return { ...trip, stops: [...trip.stops, newStop] };
+        nextStopsSnapshot = recalculateStopEstimates([...trip.stops, newStop]);
+        return { ...trip, stops: nextStopsSnapshot };
       })
     );
+    if (nextStopsSnapshot.length > 0) {
+      refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+    }
     setActivities((prev) => [
       {
         id: `act-${Date.now()}`,
@@ -794,6 +893,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stopId,
     updates
   ) => {
+    let nextStopsSnapshot: ItineraryStop[] = [];
     setTrips((prev) =>
       prev.map((trip) => {
         if (trip.id !== tripId) return trip;
@@ -832,9 +932,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedStops = reindexDay(targetDay, updatedStops);
         }
 
-        return { ...trip, stops: updatedStops };
+        nextStopsSnapshot = recalculateStopEstimates(updatedStops);
+        return { ...trip, stops: nextStopsSnapshot };
       })
     );
+
+    if (nextStopsSnapshot.length > 0) {
+      refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+    }
 
     pushToast({
       type: 'success',
@@ -870,12 +975,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteItineraryStop = (tripId: string, stopId: string) => {
     const trip = trips.find((t) => t.id === tripId);
     const removed = trip?.stops.find((s) => s.id === stopId);
+    let nextStopsSnapshot: ItineraryStop[] = [];
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
-        return { ...t, stops: t.stops.filter((s) => s.id !== stopId) };
+        nextStopsSnapshot = recalculateStopEstimates(
+          t.stops.filter((s) => s.id !== stopId)
+        );
+        return { ...t, stops: nextStopsSnapshot };
       })
     );
+    if (nextStopsSnapshot.length > 0) {
+      refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+    }
     if (removed) {
       pushToast({
         type: 'info',
@@ -898,6 +1010,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stopId: string,
     direction: 'up' | 'down'
   ) => {
+    let nextStopsSnapshot: ItineraryStop[] = [];
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
@@ -915,14 +1028,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         reordered.splice(swapIdx, 0, moved);
         const orderMap = new Map(reordered.map((s, i) => [s.id, i]));
 
+        nextStopsSnapshot = recalculateStopEstimates(
+          t.stops.map((s) =>
+            orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
+          )
+        );
+
         return {
           ...t,
-          stops: t.stops.map((s) =>
-            orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
-          ),
+          stops: nextStopsSnapshot,
         };
       })
     );
+    if (nextStopsSnapshot.length > 0) {
+      refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+    }
   };
 
   const updateStopTravelMode = (
@@ -930,23 +1050,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stopId: string,
     mode: TravelMode
   ) => {
+    let nextStopsSnapshot: ItineraryStop[] = [];
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
-        return {
-          ...t,
-          stops: t.stops.map((s) => {
-            if (s.id !== stopId) return s;
-            const prevSeg = s.transitToNext ?? {
-              mode,
-              durationLabel: '20 min',
-              distanceLabel: '4.2 km',
-            };
-            return { ...s, transitToNext: { ...prevSeg, mode } };
-          }),
-        };
+        const updated = t.stops.map((s) => {
+          if (s.id !== stopId) return s;
+          const prevSeg = s.transitToNext ?? {
+            mode,
+            durationLabel: '~20 min',
+            distanceLabel: '~4.2 km',
+            isEstimate: true,
+            source: 'straight-line' as const,
+          };
+          return { ...s, transitToNext: { ...prevSeg, mode } };
+        });
+        nextStopsSnapshot = recalculateStopEstimates(updated);
+        return { ...t, stops: nextStopsSnapshot };
       })
     );
+    if (nextStopsSnapshot.length > 0) {
+      refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+    }
   };
 
   const addLogisticsItem: AppContextValue['addLogisticsItem'] = (

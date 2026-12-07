@@ -43,6 +43,8 @@ export interface TransitSegment {
   durationLabel: string;
   distanceLabel: string;
   notes?: string;
+  isEstimate?: boolean;
+  source?: 'osrm' | 'straight-line' | 'manual';
 }
 
 export interface ItineraryStop {
@@ -56,9 +58,12 @@ export interface ItineraryStop {
   departureTime: string;
   notes?: string;
   confirmationCode?: string;
-  /** Normalized 0-100 coordinates for the trip vector map */
-  mapX: number;
-  mapY: number;
+  /** Geographical WGS84 latitude & longitude */
+  lat?: number;
+  lng?: number;
+  /** Legacy normalized 0-100 coordinates kept optional for backward compatibility */
+  mapX?: number;
+  mapY?: number;
   transitToNext?: TransitSegment;
 }
 

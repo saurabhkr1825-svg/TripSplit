@@ -98,3 +98,9 @@ h4,
   background-size: 200% 100%;
   animation: shimmer 1.4s infinite linear;
 }
+
+/* Keep Leaflet panes below sticky app headers (z-20) and dialogs (z-50) */
+.leaflet-container {
+  z-index: 1;
+  font-family: inherit;
+}

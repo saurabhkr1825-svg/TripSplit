@@ -22,6 +22,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { Expense, ItineraryStop, StopCategory, TravelMode, Trip } from '../../types';
 import { formatCurrency } from '../../utils/currency';
+import { hasValidCoordinates } from '../../utils/geo';
 import { calculateStopExpensesTotal } from '../../utils/settlements';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
@@ -336,6 +337,9 @@ const StopCard: React.FC<StopCardProps> = ({
                     <CatIcon className="h-3 w-3" />
                     {cat.label}
                   </Badge>
+                  {!hasValidCoordinates(stop) && (
+                    <Badge variant="amber">Unpinned</Badge>
+                  )}
                 </div>
                 <p className="text-xs text-[#64748B] mt-0.5 truncate">
                   {stop.address}
@@ -454,6 +458,11 @@ const StopCard: React.FC<StopCardProps> = ({
                   <span className="tabular-nums">
                     {stop.transitToNext.durationLabel} ·{' '}
                     {stop.transitToNext.distanceLabel}
+                    {stop.transitToNext.isEstimate
+                      ? ' (est.)'
+                      : stop.transitToNext.source === 'osrm'
+                      ? ' (OSRM)'
+                      : ''}
                   </span>
                   {stop.transitToNext.notes && (
                     <span className="hidden sm:inline text-[#94A3B8]">

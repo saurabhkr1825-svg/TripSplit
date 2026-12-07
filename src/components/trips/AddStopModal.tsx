@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { MapPin, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ItineraryStop, StopCategory, TravelMode, Trip } from '../../types';
+import { GeocodeResult, hasValidCoordinates } from '../../utils/geo';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
+import { LocationSearchInput } from './LocationSearchInput';
 
 interface AddStopModalProps {
   open: boolean;
@@ -26,6 +29,8 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   const [dayIndex, setDayIndex] = useState(defaultDayIndex);
   const [category, setCategory] = useState<StopCategory>('sightseeing');
   const [address, setAddress] = useState('');
+  const [latStr, setLatStr] = useState('');
+  const [lngStr, setLngStr] = useState('');
   const [arrivalTime, setArrivalTime] = useState('10:00');
   const [departureTime, setDepartureTime] = useState('12:00');
   const [confirmationCode, setConfirmationCode] = useState('');
@@ -41,6 +46,12 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       setDayIndex(editingStop.dayIndex);
       setCategory(editingStop.category);
       setAddress(editingStop.address);
+      setLatStr(
+        typeof editingStop.lat === 'number' ? String(editingStop.lat) : ''
+      );
+      setLngStr(
+        typeof editingStop.lng === 'number' ? String(editingStop.lng) : ''
+      );
       setArrivalTime(editingStop.arrivalTime);
       setDepartureTime(editingStop.departureTime);
       setConfirmationCode(editingStop.confirmationCode ?? '');
@@ -55,6 +66,8 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       setDayIndex(clampedDay);
       setCategory('sightseeing');
       setAddress('');
+      setLatStr('');
+      setLngStr('');
       setArrivalTime('10:00');
       setDepartureTime('12:00');
       setConfirmationCode('');
@@ -64,11 +77,43 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
     setError('');
   }, [open, defaultDayIndex, editingStop, trip.days.length]);
 
+  const handleSelectPlace = (place: GeocodeResult) => {
+    if (!title.trim()) {
+      setTitle(place.shortName);
+    }
+    setAddress(place.displayName);
+    setLatStr(place.lat.toFixed(6));
+    setLngStr(place.lng.toFixed(6));
+    setError('');
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setError('Please enter a stop or destination name.');
       return;
+    }
+
+    const hasLatInput = latStr.trim() !== '';
+    const hasLngInput = lngStr.trim() !== '';
+    if (hasLatInput !== hasLngInput) {
+      setError('Provide both latitude and longitude, or leave both empty.');
+      return;
+    }
+
+    let parsedLat: number | undefined;
+    let parsedLng: number | undefined;
+    if (hasLatInput && hasLngInput) {
+      const latNum = Number(latStr);
+      const lngNum = Number(lngStr);
+      if (!hasValidCoordinates({ lat: latNum, lng: lngNum })) {
+        setError(
+          'Coordinates must be valid numbers (Latitude -90..90, Longitude -180..180).'
+        );
+        return;
+      }
+      parsedLat = Number(latNum.toFixed(6));
+      parsedLng = Number(lngNum.toFixed(6));
     }
 
     if (editingStop) {
@@ -78,6 +123,8 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
         title: title.trim(),
         category,
         address: address.trim() || trip.region,
+        lat: parsedLat,
+        lng: parsedLng,
         arrivalTime,
         departureTime,
         confirmationCode: confirmationCode.trim() || undefined,
@@ -86,8 +133,10 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
           ? { ...prevTransit, mode: nextMode }
           : {
               mode: nextMode,
-              durationLabel: '22 min',
-              distanceLabel: '3.4 km',
+              durationLabel: '~20 min',
+              distanceLabel: '~4.0 km',
+              isEstimate: true,
+              source: 'straight-line',
             },
       });
       onClose();
@@ -99,16 +148,18 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       title: title.trim(),
       category,
       address: address.trim() || trip.region,
+      lat: parsedLat,
+      lng: parsedLng,
       arrivalTime,
       departureTime,
       confirmationCode: confirmationCode.trim() || undefined,
       notes: notes.trim() || undefined,
-      mapX: Math.round(20 + Math.random() * 62),
-      mapY: Math.round(22 + Math.random() * 54),
       transitToNext: {
         mode: nextMode,
-        durationLabel: '22 min',
-        distanceLabel: '3.4 km',
+        durationLabel: '~20 min',
+        distanceLabel: '~4.0 km',
+        isEstimate: true,
+        source: 'straight-line',
       },
     });
 
@@ -125,6 +176,11 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <LocationSearchInput
+          onSelectPlace={handleSelectPlace}
+          initialQuery=""
+        />
+
         <div>
           <label
             htmlFor="stop-title"
@@ -140,11 +196,10 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
               setTitle(e.target.value);
               setError('');
             }}
-            placeholder="e.g. Ravello Duomo or Café del Corso"
+            placeholder="e.g. Ravello Duomo or Gateway of India"
             aria-invalid={Boolean(error)}
             className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
           />
-          {error && <p className="text-xs text-[#E11D48] mt-1">{error}</p>}
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -205,6 +260,75 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
             placeholder="Street, neighborhood, or terminal"
             className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
           />
+        </div>
+
+        {/* Coordinates Section */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
+              <MapPin className="h-3.5 w-3.5 text-[#3B5BDB]" />
+              Map Coordinates (optional)
+            </span>
+            {(latStr || lngStr) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLatStr('');
+                  setLngStr('');
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] hover:text-[#E11D48] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+                Clear pin
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="stop-lat"
+                className="block text-[11px] font-medium text-[#64748B] mb-1"
+              >
+                Latitude
+              </label>
+              <input
+                id="stop-lat"
+                type="number"
+                step="any"
+                min="-90"
+                max="90"
+                value={latStr}
+                onChange={(e) => {
+                  setLatStr(e.target.value);
+                  setError('');
+                }}
+                placeholder="e.g. 18.9220"
+                className="w-full h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="stop-lng"
+                className="block text-[11px] font-medium text-[#64748B] mb-1"
+              >
+                Longitude
+              </label>
+              <input
+                id="stop-lng"
+                type="number"
+                step="any"
+                min="-180"
+                max="180"
+                value={lngStr}
+                onChange={(e) => {
+                  setLngStr(e.target.value);
+                  setError('');
+                }}
+                placeholder="e.g. 72.8347"
+                className="w-full h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-3">
@@ -295,6 +419,12 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
             />
           </div>
         </div>
+
+        {error && (
+          <p role="alert" className="text-xs font-medium text-[#E11D48]">
+            {error}
+          </p>
+        )}
 
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
           <Button variant="secondary" onClick={onClose}>

@@ -29,6 +29,8 @@ interface StayListing {
   currency: CurrencyCode;
   highlights: string[];
   distanceLabel: string;
+  lat: number;
+  lng: number;
 }
 
 const STAY_LISTINGS: StayListing[] = [
@@ -44,6 +46,8 @@ const STAY_LISTINGS: StayListing[] = [
     currency: 'EUR',
     highlights: ['All taxes included', '4 guests · 2 bedrooms', 'Sea-view terrace'],
     distanceLabel: '4 min walk to Spiaggia Grande',
+    lat: 40.6288,
+    lng: 14.4848,
   },
   {
     id: 'stay-2',
@@ -57,6 +61,8 @@ const STAY_LISTINGS: StayListing[] = [
     currency: 'EUR',
     highlights: ['Free cancellation', 'Breakfast included', '2 adjoining rooms'],
     distanceLabel: '6 min walk to Campo de’ Fiori',
+    lat: 41.8902,
+    lng: 12.4706,
   },
   {
     id: 'stay-3',
@@ -70,6 +76,8 @@ const STAY_LISTINGS: StayListing[] = [
     currency: 'JPY',
     highlights: ['All fees upfront', 'Sleeps up to 4', 'Private cedar bath'],
     distanceLabel: '5 min walk to Gion-Shijo Station',
+    lat: 35.0037,
+    lng: 135.7722,
   },
   {
     id: 'stay-4',
@@ -83,6 +91,8 @@ const STAY_LISTINGS: StayListing[] = [
     currency: 'CAD',
     highlights: ['Zero hidden resort fees', 'Heated parking included', 'Fireplace'],
     distanceLabel: '8 min drive to Banff Ave',
+    lat: 51.1784,
+    lng: -115.5708,
   },
 ];
 
@@ -137,8 +147,8 @@ export const HotelsPage: React.FC = () => {
       arrivalTime: '15:00',
       departureTime: '11:00',
       notes: `${stay.nights} nights · ${stay.highlights.join(' · ')}`,
-      mapX: 46,
-      mapY: 50,
+      lat: stay.lat,
+      lng: stay.lng,
     });
 
     addLogisticsItem(selectedTrip.id, {

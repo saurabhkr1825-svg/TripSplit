@@ -79,6 +79,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '10:35',
         confirmationCode: 'AZ-609',
         notes: 'Terminal 3 international arrival · Leonardo Express to Termini',
+        lat: 41.8003,
+        lng: 12.2389,
         mapX: 16,
         mapY: 20,
         transitToNext: {
@@ -99,6 +101,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '13:15',
         confirmationCode: 'HCF-8841',
         notes: 'Early bag drop confirmed · 2 adjoining suites',
+        lat: 41.8956,
+        lng: 12.4722,
         mapX: 28,
         mapY: 28,
         transitToNext: {
@@ -117,6 +121,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '19:30',
         departureTime: '21:15',
         notes: 'Cacio e pepe, carciofi alla giudia · cash & card accepted',
+        lat: 41.8881,
+        lng: 12.4777,
         mapX: 35,
         mapY: 36,
         transitToNext: {
@@ -137,6 +143,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '10:50',
         confirmationCode: 'FR-9519',
         notes: 'Transfer to Campania Express down to Sorrento',
+        lat: 40.8529,
+        lng: 14.2729,
         mapX: 50,
         mapY: 46,
         transitToNext: {
@@ -156,6 +164,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '14:00',
         confirmationCode: 'AIR-39102',
         notes: '3-night coastal villa check-in · sea-view terrace',
+        lat: 40.6263,
+        lng: 14.3758,
         mapX: 57,
         mapY: 60,
         transitToNext: {
@@ -175,6 +185,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '21:00',
         confirmationCode: 'RES-772',
         notes: 'Table for 4 on the water',
+        lat: 40.6285,
+        lng: 14.3694,
         mapX: 60,
         mapY: 68,
         transitToNext: {
@@ -194,6 +206,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '09:45',
         departureTime: '12:30',
         notes: 'Beach walk, ceramic shops & espresso at La Zagara',
+        lat: 40.6281,
+        lng: 14.485,
         mapX: 70,
         mapY: 72,
         transitToNext: {
@@ -212,6 +226,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '13:15',
         departureTime: '16:45',
         notes: '4.5 km panoramic hike down to Nocelle',
+        lat: 40.6203,
+        lng: 14.5503,
         mapX: 77,
         mapY: 61,
         transitToNext: {
@@ -231,6 +247,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '12:30',
         confirmationCode: 'VC-2041',
         notes: 'Terrace of Infinity overlook',
+        lat: 40.6462,
+        lng: 14.6114,
         mapX: 86,
         mapY: 56,
         transitToNext: {
@@ -249,6 +267,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '14:00',
         departureTime: '17:00',
         notes: 'Guided citrus orchard tour & limoncello tasting',
+        lat: 40.634,
+        lng: 14.6028,
         mapX: 83,
         mapY: 70,
         transitToNext: {
@@ -268,6 +288,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '14:45',
         confirmationCode: 'AZ-610',
         notes: 'Check-in opens 2h prior · Duty-free tax refund',
+        lat: 41.9009,
+        lng: 12.502,
         mapX: 22,
         mapY: 22,
       },
@@ -371,6 +393,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '15:10',
         confirmationCode: 'NH-109',
         notes: 'Pick up pocket Wi-Fi & Welcome Suica cards',
+        lat: 35.5494,
+        lng: 139.7798,
         mapX: 82,
         mapY: 54,
         transitToNext: {
@@ -391,6 +415,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '18:00',
         confirmationCode: 'TRK-5520',
         notes: 'Check-in & rooftop terrace aperitivo',
+        lat: 35.6648,
+        lng: 139.7042,
         mapX: 68,
         mapY: 42,
         transitToNext: {
@@ -409,6 +435,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '08:30',
         departureTime: '10:45',
         notes: 'Tamagoyaki, uni bowls & matcha stands',
+        lat: 35.6655,
+        lng: 139.7707,
         mapX: 76,
         mapY: 46,
         transitToNext: {
@@ -428,6 +456,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '11:30',
         departureTime: '14:00',
         notes: 'Tenryu-ji Zen garden & riverside soba',
+        lat: 35.0168,
+        lng: 135.6713,
         mapX: 24,
         mapY: 50,
         transitToNext: {
@@ -446,6 +476,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '07:00',
         departureTime: '09:30',
         notes: 'Early sunrise climb before tour buses arrive',
+        lat: 34.9671,
+        lng: 135.7727,
         mapX: 34,
         mapY: 64,
       },
@@ -518,6 +550,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '10:15',
         confirmationCode: 'NAT-6281',
         notes: 'AWD SUV with winter tires & Parks Discovery Pass',
+        lat: 51.1215,
+        lng: -114.0076,
         mapX: 82,
         mapY: 70,
         transitToNext: {
@@ -537,6 +571,8 @@ export const INITIAL_TRIPS: Trip[] = [
         departureTime: '14:00',
         confirmationCode: 'TMB-319',
         notes: '3-bedroom timber cabin with fireplace',
+        lat: 51.1815,
+        lng: -115.5528,
         mapX: 54,
         mapY: 56,
         transitToNext: {
@@ -555,6 +591,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '08:45',
         departureTime: '12:15',
         notes: 'Morning glacier reflection walk & hot chocolate',
+        lat: 51.4167,
+        lng: -116.2169,
         mapX: 28,
         mapY: 38,
         transitToNext: {
@@ -573,6 +611,8 @@ export const INITIAL_TRIPS: Trip[] = [
         arrivalTime: '09:30',
         departureTime: '11:45',
         notes: 'Microspikes included at trailhead lodge',
+        lat: 51.2454,
+        lng: -115.8396,
         mapX: 40,
         mapY: 46,
       },

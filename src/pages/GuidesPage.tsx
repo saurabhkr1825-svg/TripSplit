@@ -31,6 +31,7 @@ interface GuideTemplate {
   likes: number;
   summary: string;
   highlights: string[];
+  highlightCoords?: { lat: number; lng: number }[];
 }
 
 const GUIDE_TEMPLATES: GuideTemplate[] = [
@@ -49,6 +50,11 @@ const GUIDE_TEMPLATES: GuideTemplate[] = [
     summary:
       'Tram 28 hills, Sintra palaces, high-speed Alfa Pendular rail to Porto, and Douro riverside tastings.',
     highlights: ['Alfama Miradouros', 'Pena Palace', 'Ribeira Wine Cellars'],
+    highlightCoords: [
+      { lat: 38.7117, lng: -9.1303 },
+      { lat: 38.7876, lng: -9.3906 },
+      { lat: 41.1406, lng: -8.613 },
+    ],
   },
   {
     id: 'g2',
@@ -65,6 +71,11 @@ const GUIDE_TEMPLATES: GuideTemplate[] = [
     summary:
       'Balanced 4-day Kansai itinerary combining sunrise shrine walks with Dotonbori food crawls and shared ryokan budgeting.',
     highlights: ['Fushimi Inari', 'Nishiki Market', 'Dotonbori Canal'],
+    highlightCoords: [
+      { lat: 34.9671, lng: 135.7727 },
+      { lat: 35.005, lng: 135.7649 },
+      { lat: 34.6687, lng: 135.5013 },
+    ],
   },
   {
     id: 'g3',
@@ -81,6 +92,11 @@ const GUIDE_TEMPLATES: GuideTemplate[] = [
     summary:
       'Cliffside villages from Valldemossa to Sóller and Formentor lighthouse with shared rental car and villa splits.',
     highlights: ['Deià Cove', 'Port de Sóller', 'Cap de Formentor'],
+    highlightCoords: [
+      { lat: 39.7595, lng: 2.641 },
+      { lat: 39.7945, lng: 2.6946 },
+      { lat: 39.9612, lng: 3.2121 },
+    ],
   },
   {
     id: 'g4',
@@ -97,6 +113,11 @@ const GUIDE_TEMPLATES: GuideTemplate[] = [
     summary:
       'BC Ferries crossing, Cathedral Grove old-growth trails, and cedar cabin nights split across 4 friends.',
     highlights: ['Horseshoe Bay Ferry', 'Cathedral Grove', 'Cox Bay'],
+    highlightCoords: [
+      { lat: 49.3736, lng: -123.2719 },
+      { lat: 49.2889, lng: -124.6669 },
+      { lat: 49.0977, lng: -125.8819 },
+    ],
   },
 ];
 
@@ -156,11 +177,17 @@ export const GuidesPage: React.FC = () => {
         address: guide.region,
         arrivalTime: '10:00',
         departureTime: '12:30',
-        mapX: 25 + idx * 24,
-        mapY: 36 + (idx % 2) * 18,
+        lat: guide.highlightCoords?.[idx]?.lat,
+        lng: guide.highlightCoords?.[idx]?.lng,
         transitToNext:
           idx < guide.highlights.length - 1
-            ? { mode: 'train', durationLabel: '35 min', distanceLabel: '18 km' }
+            ? {
+                mode: 'train',
+                durationLabel: '~35 min',
+                distanceLabel: '~18 km',
+                isEstimate: true,
+                source: 'straight-line',
+              }
             : undefined,
       })),
       logistics: [],
