@@ -28,6 +28,33 @@ export type ExpenseCategory =
 
 export type SplitType = 'equal' | 'exact' | 'percentage' | 'shares';
 
+export type TripMemberRole = 'admin' | 'member';
+
+export type TripMemberStatus = 'active' | 'inactive' | 'departed';
+
+export interface TripMember {
+  id: string;
+  tripId: string;
+  memberId: string;
+  role: TripMemberRole;
+  status: TripMemberStatus;
+  joinedAt: string; // ISO timestamp or YYYY-MM-DD
+  leftAt?: string | null; // ISO timestamp or YYYY-MM-DD
+}
+
+export interface TripInvite {
+  id: string;
+  tripId: string;
+  code: string;
+  role: TripMemberRole;
+  createdBy: string;
+  expiresAt: string;
+  maxUses?: number | null;
+  useCount: number;
+  revokedAt?: string | null;
+  createdAt: string;
+}
+
 export interface Member {
   id: string;
   name: string;
@@ -103,6 +130,8 @@ export interface Trip {
   baseCurrency: CurrencyCode;
   budget: number;
   memberIds: string[];
+  tripMembers?: TripMember[];
+  createdBy?: string;
   accentColor: string;
   days: {
     date: string;
@@ -138,6 +167,7 @@ export interface Expense {
   splits: ExpenseSplit[];
   linkedStopId?: string;
   notes?: string;
+  createdBy?: string;
   createdAt: string;
 }
 
@@ -157,6 +187,7 @@ export interface Settlement {
   confirmedAt?: string;
   confirmedById?: string;
   note?: string;
+  createdBy?: string;
 }
 
 export interface ActivityItem {

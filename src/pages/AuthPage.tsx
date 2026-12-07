@@ -1,21 +1,41 @@
 import React, { useState } from 'react';
-import { Lock, Mail, User } from 'lucide-react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { CheckCircle2, Loader2, Lock, Mail, User } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TripSplitLogo } from '../components/layout/AppShell';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 
 export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => {
-  const { setActiveNav, pushToast } = useApp();
+  const {
+    isCloudMode,
+    isAuthenticated,
+    authLoading,
+    signIn,
+    signUp,
+    setActiveNav,
+    pushToast,
+  } = useApp();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [confirmationNotice, setConfirmationNotice] = useState('');
 
   const isRegister = mode === 'register';
+  const redirectTarget = searchParams.get('redirect') || '/';
 
-  const handleSubmit = (e: React.FormEvent) => {
+  if (isCloudMode && !authLoading && isAuthenticated) {
+    return <Navigate to={redirectTarget} replace />;
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setConfirmationNotice('');
     if (isRegister && !name.trim()) {
       setError('Please enter your name.');
       return;
@@ -29,12 +49,44 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
       return;
     }
 
-    pushToast({
-      type: 'success',
-      title: isRegister ? 'Account ready' : 'Signed in to TripSplit',
-      description: `Welcome, ${name.trim() || email.split('@')[0]}.`,
-    });
-    setActiveNav('dashboard');
+    if (!isCloudMode) {
+      pushToast({
+        type: 'success',
+        title: isRegister ? 'Account ready (Local Demo)' : 'Signed in (Local Demo)',
+        description: `Welcome, ${name.trim() || email.split('@')[0]}.`,
+      });
+      navigate(redirectTarget);
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = isRegister
+        ? await signUp(name, email, password)
+        : await signIn(email, password);
+
+      if (res.error) {
+        setError(res.error);
+        return;
+      }
+
+      if (res.requiresEmailConfirmation) {
+        setConfirmationNotice(
+          `Account created! Check ${email.trim()} to confirm your email, then sign in.`
+        );
+        return;
+      }
+
+      pushToast({
+        type: 'success',
+        title: isRegister ? 'Welcome to TripSplit' : 'Signed in to TripSplit',
+        description: res.profile?.name ?? email.trim(),
+      });
+      navigate(redirectTarget, { replace: true });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -52,6 +104,14 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
           </p>
         </div>
 
+        {!isCloudMode && (
+          <div className="rounded-xl bg-[#F8FAFF] border border-[#DBE4FF] px-3 py-2 text-[11px] text-[#334155]">
+            Running in <strong>Local Demo Mode</strong>. Configure{' '}
+            <code>VITE_SUPABASE_URL</code> and{' '}
+            <code>VITE_SUPABASE_ANON_KEY</code> to enable cloud Supabase Auth.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {error && (
             <div
@@ -59,6 +119,16 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
               className="rounded-xl bg-[#FFF1F2] border border-[#FFE4E6] px-3 py-2 text-xs font-medium text-[#E11D48]"
             >
               {error}
+            </div>
+          )}
+
+          {confirmationNotice && (
+            <div
+              role="status"
+              className="rounded-xl bg-[#ECFDF5] border border-[#D1FAE5] px-3 py-2.5 text-xs font-medium text-[#059669] flex items-start gap-2"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{confirmationNotice}</span>
             </div>
           )}
 
@@ -133,8 +203,23 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
             </div>
           </div>
 
-          <Button type="submit" variant="primary" size="lg" fullWidth>
-            {isRegister ? 'Create Account' : 'Sign In'}
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={submitting}
+          >
+            {submitting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {isRegister ? 'Creating Account…' : 'Signing In…'}
+              </>
+            ) : isRegister ? (
+              'Create Account'
+            ) : (
+              'Sign In'
+            )}
           </Button>
         </form>
 

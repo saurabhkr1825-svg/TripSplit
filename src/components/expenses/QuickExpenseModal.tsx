@@ -13,7 +13,12 @@ import {
   getExchangeRate,
   toMinorUnits,
 } from '../../utils/currency';
-import { allocateMinorUnits, computeSplits } from '../../utils/settlements';
+import {
+  allocateMinorUnits,
+  computeSplits,
+  getEligibleParticipantIds,
+  isMemberEligibleForExpense,
+} from '../../utils/settlements';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
@@ -89,24 +94,33 @@ export const QuickExpenseModal: React.FC = () => {
       setLinkedStopId(editing.linkedStopId ?? '');
       setNotes(editing.notes ?? '');
     } else {
+      const defaultDate = trip?.startDate ?? '2026-12-07';
+      const eligibleIds = trip
+        ? getEligibleParticipantIds(trip, defaultDate)
+        : tripMembers;
+      const defaultParticipants =
+        eligibleIds.length > 0 ? eligibleIds : tripMembers;
+
       setTitle('');
       setAmountStr('');
       const baseCurr = trip?.baseCurrency ?? 'USD';
       setCurrency(baseCurr);
       setExchangeRateStr('1');
-      setDate(trip?.startDate ?? '2026-12-07');
+      setDate(defaultDate);
       setCategory('Food & Dining');
       setPaidById(
-        tripMembers.includes(currentUserId) ? currentUserId : tripMembers[0]
+        defaultParticipants.includes(currentUserId)
+          ? currentUserId
+          : defaultParticipants[0] ?? tripMembers[0]
       );
       setSplitType('equal');
-      setParticipantIds(tripMembers);
+      setParticipantIds(defaultParticipants);
       const tenths = allocateMinorUnits(
         1000,
-        tripMembers.map(() => 1)
+        defaultParticipants.map(() => 1)
       );
       const cv: Record<string, number> = {};
-      tripMembers.forEach((id, idx) => {
+      defaultParticipants.forEach((id, idx) => {
         cv[id] = tenths[idx] / 10;
       });
       setCustomValues(cv);
@@ -134,11 +148,24 @@ export const QuickExpenseModal: React.FC = () => {
     if (nextTrip) {
       setCurrency(nextTrip.baseCurrency);
       setExchangeRateStr('1');
-      setParticipantIds(nextTrip.memberIds);
+      const eligibleIds = getEligibleParticipantIds(nextTrip, date);
+      const nextParticipants =
+        eligibleIds.length > 0 ? eligibleIds : nextTrip.memberIds;
+      setParticipantIds(nextParticipants);
       if (!nextTrip.memberIds.includes(paidById)) {
-        setPaidById(nextTrip.memberIds[0]);
+        setPaidById(nextParticipants[0] ?? nextTrip.memberIds[0]);
       }
       setLinkedStopId('');
+    }
+  };
+
+  const handleDateChange = (nextDate: string) => {
+    setDate(nextDate);
+    if (!editing && activeTrip) {
+      const eligibleIds = getEligibleParticipantIds(activeTrip, nextDate);
+      if (eligibleIds.length > 0) {
+        setParticipantIds(eligibleIds);
+      }
     }
   };
 
@@ -441,7 +468,7 @@ export const QuickExpenseModal: React.FC = () => {
               id="exp-date"
               type="date"
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={(e) => handleDateChange(e.target.value)}
               className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
             />
           </div>
@@ -531,6 +558,19 @@ export const QuickExpenseModal: React.FC = () => {
               const included = participantIds.includes(m.id);
               const splitRow = computedSplits.find((s) => s.memberId === m.id);
               const shareAmount = splitRow?.amount ?? 0;
+              const membership = activeTrip?.tripMembers?.find(
+                (tm) => tm.memberId === m.id
+              );
+              const eligible =
+                !membership || isMemberEligibleForExpense(membership, date);
+              const eligibilityTag = !eligible
+                ? membership?.leftAt && date.slice(0, 10) > membership.leftAt.slice(0, 10)
+                  ? 'Departed'
+                  : membership?.joinedAt &&
+                      date.slice(0, 10) < membership.joinedAt.slice(0, 10)
+                    ? 'Joined later'
+                    : 'Inactive'
+                : null;
 
               return (
                 <div
@@ -557,6 +597,11 @@ export const QuickExpenseModal: React.FC = () => {
                     <span className="text-xs font-semibold text-[#0F172A] truncate">
                       {m.name}
                     </span>
+                    {eligibilityTag && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] shrink-0">
+                        {eligibilityTag}
+                      </span>
+                    )}
                   </button>
 
                   {included && (

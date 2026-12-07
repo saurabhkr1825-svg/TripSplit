@@ -1,7 +1,14 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ActivityItem,
+  ChecklistItem,
   CurrencyCode,
   Expense,
   ItineraryStop,
@@ -12,6 +19,10 @@ import {
   TravelLogistics,
   TravelMode,
   Trip,
+  TripInvite,
+  TripMember,
+  TripMemberRole,
+  TripMemberStatus,
 } from '../types';
 import {
   INITIAL_ACTIVITIES,
@@ -35,6 +46,51 @@ import {
   migrateStopsWithSeedGeo,
   transitSegmentFromRoute,
 } from '../utils/geo';
+import { getSupabaseClient, isSupabaseActive } from '../lib/supabase';
+import {
+  AuthResult,
+  ensureProfileForUser,
+  signInWithEmail,
+  signOutUser,
+  signUpWithEmail,
+  updateProfilePreferences,
+} from '../services/authService';
+import {
+  acceptTripInviteInDb,
+  createTripInDb,
+  createTripInviteInDb,
+  deleteChecklistInDb,
+  deleteLogisticsInDb,
+  deleteStopInDb,
+  deleteTripInDb,
+  fetchTripInvitesFromDb,
+  fetchWorkspaceData,
+  insertChecklistInDb,
+  insertLogisticsInDb,
+  insertStopInDb,
+  logActivityInDb,
+  revokeTripInviteInDb,
+  updateChecklistInDb,
+  updateLogisticsInDb,
+  updateStopInDb,
+  updateTripInDb,
+  updateTripMemberRoleInDb,
+  updateTripMemberStatusInDb,
+} from '../services/tripRepository';
+import {
+  confirmSettlementInDb,
+  createExpenseInDb,
+  createSettlementInDb,
+  deleteExpenseInDb,
+  deleteSettlementInDb,
+  updateExpenseInDb,
+} from '../services/expenseRepository';
+import { subscribeToWorkspaceRealtime } from '../services/realtimeService';
+import {
+  importLocalTripsToSupabase,
+  MigrationSummary,
+  readLocalTripsForMigration,
+} from '../services/migrationService';
 
 export type NavSection =
   | 'dashboard'
@@ -48,6 +104,7 @@ export type NavSection =
   | 'settings'
   | 'login'
   | 'register'
+  | 'join'
   | 'not-found';
 
 function navFromPathname(pathname: string): NavSection {
@@ -63,6 +120,7 @@ function navFromPathname(pathname: string): NavSection {
   if (clean === '/settings') return 'settings';
   if (clean === '/login') return 'login';
   if (clean === '/register') return 'register';
+  if (clean === '/join' || clean.startsWith('/join/')) return 'join';
   return 'not-found';
 }
 
@@ -83,6 +141,27 @@ function pathnameFromNav(nav: NavSection): string {
   }
 }
 
+function ensureTripMembers(trip: Trip): Trip {
+  if (trip.tripMembers && trip.tripMembers.length > 0) {
+    return trip;
+  }
+  const adminId = trip.createdBy ?? trip.memberIds[0] ?? 'm1';
+  const memberships: TripMember[] = trip.memberIds.map((memberId) => ({
+    id: `tm-${trip.id}-${memberId}`,
+    tripId: trip.id,
+    memberId,
+    role: memberId === adminId ? 'admin' : 'member',
+    status: 'active',
+    joinedAt: `${trip.startDate}T00:00:00Z`,
+    leftAt: null,
+  }));
+  return {
+    ...trip,
+    createdBy: adminId,
+    tripMembers: memberships,
+  };
+}
+
 export interface ConfirmState {
   open: boolean;
   title: string;
@@ -93,6 +172,11 @@ export interface ConfirmState {
 }
 
 interface AppState {
+  isCloudMode: boolean;
+  authLoading: boolean;
+  isAuthenticated: boolean;
+  dataLoading: boolean;
+  hasPendingLocalMigration: boolean;
   currentUserId: string;
   preferredCurrency: CurrencyCode;
   language: string;
@@ -102,6 +186,7 @@ interface AppState {
   trips: Trip[];
   expenses: Expense[];
   settlements: Settlement[];
+  invites: TripInvite[];
   activities: ActivityItem[];
   notifications: NotificationItem[];
   toasts: ToastMessage[];
@@ -119,8 +204,18 @@ interface AppState {
 
 interface AppContextValue extends AppState {
   currentUser: Member;
+  isCurrentUserTripAdmin: (trip: Trip) => boolean;
+  canCurrentUserEditExpense: (trip: Trip, expense: Expense) => boolean;
+  signIn: (email: string, password: string) => Promise<AuthResult>;
+  signUp: (name: string, email: string, password: string) => Promise<AuthResult>;
+  signOut: () => Promise<void>;
+  refreshWorkspace: () => Promise<void>;
+  importLocalTrips: () => Promise<MigrationSummary>;
   setActiveNav: (nav: NavSection) => void;
-  openTripWorkspace: (tripId: string, tab?: 'itinerary' | 'expenses' | 'logistics') => void;
+  openTripWorkspace: (
+    tripId: string,
+    tab?: 'itinerary' | 'expenses' | 'logistics'
+  ) => void;
   closeTripWorkspace: () => void;
   switchCurrentUser: (memberId: string) => void;
   setPreferredCurrency: (currency: CurrencyCode) => void;
@@ -134,7 +229,10 @@ interface AppContextValue extends AppState {
   setCreateTripModalOpen: (open: boolean) => void;
   openTripModal: (trip?: Trip | null) => void;
   closeTripModal: () => void;
-  addOrUpdateExpense: (expense: Omit<Expense, 'id' | 'createdAt'>, editingId?: string) => void;
+  addOrUpdateExpense: (
+    expense: Omit<Expense, 'id' | 'createdAt'>,
+    editingId?: string
+  ) => void;
   deleteExpense: (expenseId: string) => void;
   addSettlement: (settlement: Omit<Settlement, 'id'>) => void;
   confirmSettlement: (settlementId: string) => void;
@@ -161,17 +259,52 @@ interface AppContextValue extends AppState {
   ) => void;
   archiveTrip: (tripId: string) => void;
   deleteTrip: (tripId: string) => void;
-  addItineraryStop: (tripId: string, stop: Omit<ItineraryStop, 'id' | 'order'>) => void;
+  loadTripInvites: (tripId: string) => Promise<TripInvite[]>;
+  createTripInvite: (
+    tripId: string,
+    opts?: { role?: TripMemberRole; expiresInDays?: number; maxUses?: number | null }
+  ) => Promise<TripInvite>;
+  revokeTripInvite: (inviteId: string) => Promise<void>;
+  joinTripByCode: (code: string) => Promise<string>;
+  updateTripMemberRole: (
+    tripId: string,
+    memberId: string,
+    role: TripMemberRole
+  ) => Promise<void>;
+  updateTripMemberStatus: (
+    tripId: string,
+    memberId: string,
+    status: TripMemberStatus
+  ) => Promise<void>;
+  addItineraryStop: (
+    tripId: string,
+    stop: Omit<ItineraryStop, 'id' | 'order'>
+  ) => void;
   updateItineraryStop: (
     tripId: string,
     stopId: string,
     updates: Partial<Omit<ItineraryStop, 'id'>>
   ) => void;
   deleteItineraryStop: (tripId: string, stopId: string) => void;
-  moveItineraryStop: (tripId: string, stopId: string, direction: 'up' | 'down') => void;
-  moveStopToDay: (tripId: string, stopId: string, targetDayIndex: number) => void;
-  updateStopTravelMode: (tripId: string, stopId: string, mode: TravelMode) => void;
-  addLogisticsItem: (tripId: string, item: Omit<TravelLogistics, 'id'>) => void;
+  moveItineraryStop: (
+    tripId: string,
+    stopId: string,
+    direction: 'up' | 'down'
+  ) => void;
+  moveStopToDay: (
+    tripId: string,
+    stopId: string,
+    targetDayIndex: number
+  ) => void;
+  updateStopTravelMode: (
+    tripId: string,
+    stopId: string,
+    mode: TravelMode
+  ) => void;
+  addLogisticsItem: (
+    tripId: string,
+    item: Omit<TravelLogistics, 'id'>
+  ) => void;
   updateLogisticsItem: (
     tripId: string,
     itemId: string,
@@ -212,6 +345,7 @@ interface PersistedPayload {
   trips: Trip[];
   expenses: Expense[];
   settlements: Settlement[];
+  invites: TripInvite[];
   activities: ActivityItem[];
   notifications: NotificationItem[];
 }
@@ -227,10 +361,10 @@ function loadPersisted(): Partial<PersistedPayload> {
       );
       parsed.trips = parsed.trips.map((trip) => {
         const seedStops = seedStopsByTrip.get(trip.id) ?? [];
-        return {
+        return ensureTripMembers({
           ...trip,
           stops: migrateStopsWithSeedGeo(trip.stops ?? [], seedStops),
-        };
+        });
       });
     }
     return parsed;
@@ -239,35 +373,53 @@ function loadPersisted(): Partial<PersistedPayload> {
   }
 }
 
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const SEED_TRIPS_WITH_MEMBERS = INITIAL_TRIPS.map(ensureTripMembers);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const persisted = loadPersisted();
+  const isCloudMode = isSupabaseActive();
+  const persisted = isCloudMode ? {} : loadPersisted();
+
+  const [authLoading, setAuthLoading] = useState<boolean>(isCloudMode);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [hasPendingLocalMigration, setHasPendingLocalMigration] =
+    useState<boolean>(false);
 
   const [currentUserId, setCurrentUserId] = useState<string>(
     persisted.currentUserId ?? 'm1'
   );
-  const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>(
-    persisted.preferredCurrency ?? 'USD'
-  );
+  const [preferredCurrency, setPreferredCurrencyState] =
+    useState<CurrencyCode>(persisted.preferredCurrency ?? 'USD');
   const [language, setLanguageState] = useState<string>(
     persisted.language ?? 'en'
   );
   const activeNav: NavSection = navFromPathname(location.pathname);
   const selectedTripId: string | null = tripIdFromPathname(location.pathname);
-  const [members] = useState<Member[]>(INITIAL_MEMBERS);
-  const [trips, setTrips] = useState<Trip[]>(persisted.trips ?? INITIAL_TRIPS);
+
+  const [members, setMembers] = useState<Member[]>(
+    isCloudMode ? [] : INITIAL_MEMBERS
+  );
+  const [trips, setTrips] = useState<Trip[]>(
+    isCloudMode ? [] : persisted.trips ?? SEED_TRIPS_WITH_MEMBERS
+  );
   const [expenses, setExpenses] = useState<Expense[]>(
-    persisted.expenses ?? INITIAL_EXPENSES
+    isCloudMode ? [] : persisted.expenses ?? INITIAL_EXPENSES
   );
   const [settlements, setSettlements] = useState<Settlement[]>(
-    persisted.settlements ?? INITIAL_SETTLEMENTS
+    isCloudMode ? [] : persisted.settlements ?? INITIAL_SETTLEMENTS
+  );
+  const [invites, setInvites] = useState<TripInvite[]>(
+    isCloudMode ? [] : persisted.invites ?? []
   );
   const [activities, setActivities] = useState<ActivityItem[]>(
-    persisted.activities ?? INITIAL_ACTIVITIES
+    isCloudMode ? [] : persisted.activities ?? INITIAL_ACTIVITIES
   );
   const [notifications, setNotifications] = useState<NotificationItem[]>(
-    persisted.notifications ?? INITIAL_NOTIFICATIONS
+    isCloudMode ? [] : persisted.notifications ?? INITIAL_NOTIFICATIONS
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -285,37 +437,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     onConfirm: () => {},
   });
 
-  useEffect(() => {
-    document.documentElement.lang = language;
-  }, [language]);
-
-  useEffect(() => {
-    try {
-      const payload: PersistedPayload = {
-        currentUserId,
-        preferredCurrency,
-        language,
-        trips,
-        expenses,
-        settlements,
-        activities,
-        notifications,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore storage quota issues
-    }
-  }, [
-    currentUserId,
-    preferredCurrency,
-    language,
-    trips,
-    expenses,
-    settlements,
-    activities,
-    notifications,
-  ]);
-
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
@@ -331,9 +452,154 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [dismissToast]
   );
 
+  const loadCloudWorkspace = useCallback(
+    async (userId: string) => {
+      setDataLoading(true);
+      try {
+        const data = await fetchWorkspaceData(userId);
+        setMembers(data.members);
+        setTrips(data.trips);
+        setExpenses(data.expenses);
+        setSettlements(data.settlements);
+        setActivities(data.activities);
+
+        const localBackup = readLocalTripsForMigration();
+        const existingTitles = new Set(
+          data.trips.map((t) => t.title.trim().toLowerCase())
+        );
+        const unmigrated =
+          localBackup?.trips.filter(
+            (t) => !existingTitles.has(t.title.trim().toLowerCase())
+          ) ?? [];
+        setHasPendingLocalMigration(unmigrated.length > 0);
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Failed to load cloud workspace',
+          description:
+            err instanceof Error ? err.message : 'Please try refreshing.',
+        });
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    [pushToast]
+  );
+
+  // Supabase Auth session restoration & Realtime subscription
+  useEffect(() => {
+    if (!isCloudMode) {
+      setAuthLoading(false);
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let active = true;
+    let unsubscribeRealtime: (() => void) | null = null;
+
+    const hydrateUserSession = async (userId: string | null) => {
+      if (!active) return;
+      if (unsubscribeRealtime) {
+        unsubscribeRealtime();
+        unsubscribeRealtime = null;
+      }
+
+      if (!userId) {
+        setAuthUserId(null);
+        setMembers([]);
+        setTrips([]);
+        setExpenses([]);
+        setSettlements([]);
+        setInvites([]);
+        setActivities([]);
+        setHasPendingLocalMigration(false);
+        setAuthLoading(false);
+        return;
+      }
+
+      setAuthUserId(userId);
+      setCurrentUserId(userId);
+      await loadCloudWorkspace(userId);
+      if (!active) return;
+      setAuthLoading(false);
+
+      unsubscribeRealtime = subscribeToWorkspaceRealtime(userId, () => {
+        void loadCloudWorkspace(userId);
+      });
+    };
+
+    void supabase.auth.getSession().then(async ({ data }) => {
+      if (!active) return;
+      const user = data.session?.user ?? null;
+      if (user) {
+        await ensureProfileForUser(user);
+      }
+      await hydrateUserSession(user?.id ?? null);
+    });
+
+    const { data: authSub } = supabase.auth.onAuthStateChange(
+      async (_event, session) => {
+        if (!active) return;
+        const user = session?.user ?? null;
+        if (user) {
+          await ensureProfileForUser(user);
+        }
+        await hydrateUserSession(user?.id ?? null);
+      }
+    );
+
+    return () => {
+      active = false;
+      authSub.subscription.unsubscribe();
+      if (unsubscribeRealtime) unsubscribeRealtime();
+    };
+  }, [isCloudMode, loadCloudWorkspace]);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
+  // Persist local demo state ONLY when running in local demo mode
+  useEffect(() => {
+    if (isCloudMode) return;
+    try {
+      const payload: PersistedPayload = {
+        currentUserId,
+        preferredCurrency,
+        language,
+        trips,
+        expenses,
+        settlements,
+        invites,
+        activities,
+        notifications,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota issues
+    }
+  }, [
+    isCloudMode,
+    currentUserId,
+    preferredCurrency,
+    language,
+    trips,
+    expenses,
+    settlements,
+    invites,
+    activities,
+    notifications,
+  ]);
+
   // Keyboard shortcut 'e' for quick expense when not typing in an input
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isCloudMode && !authUserId) return;
       const target = e.target as HTMLElement | null;
       const isInput =
         target &&
@@ -354,10 +620,117 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedTripId, trips]);
+  }, [isCloudMode, authUserId, selectedTripId, trips]);
+
+  const fallbackMember: Member = {
+    id: currentUserId,
+    name: 'Traveler',
+    shortName: 'Traveler',
+    email: '',
+    avatarColor: '#3B5BDB',
+    avatarText: 'TR',
+    role: 'Member',
+  };
 
   const currentUser =
-    members.find((m) => m.id === currentUserId) ?? members[0];
+    members.find((m) => m.id === currentUserId) ??
+    members[0] ??
+    fallbackMember;
+
+  const isCurrentUserTripAdmin = useCallback(
+    (trip: Trip): boolean => {
+      if (trip.tripMembers && trip.tripMembers.length > 0) {
+        return trip.tripMembers.some(
+          (tm) =>
+            tm.memberId === currentUserId &&
+            tm.role === 'admin' &&
+            tm.status === 'active'
+        );
+      }
+      return trip.createdBy === currentUserId || currentUser.role === 'Organizer';
+    },
+    [currentUserId, currentUser.role]
+  );
+
+  const canCurrentUserEditExpense = useCallback(
+    (trip: Trip, expense: Expense): boolean => {
+      if (isCurrentUserTripAdmin(trip)) return true;
+      return (
+        expense.createdBy === currentUserId || expense.paidById === currentUserId
+      );
+    },
+    [currentUserId, isCurrentUserTripAdmin]
+  );
+
+  const signIn = async (email: string, password: string): Promise<AuthResult> => {
+    const res = await signInWithEmail(email, password);
+    if (!res.error && res.user) {
+      setAuthUserId(res.user.id);
+      setCurrentUserId(res.user.id);
+      await loadCloudWorkspace(res.user.id);
+    }
+    return res;
+  };
+
+  const signUp = async (
+    name: string,
+    email: string,
+    password: string
+  ): Promise<AuthResult> => {
+    const res = await signUpWithEmail(name, email, password);
+    if (!res.error && res.user && res.session) {
+      setAuthUserId(res.user.id);
+      setCurrentUserId(res.user.id);
+      await loadCloudWorkspace(res.user.id);
+    }
+    return res;
+  };
+
+  const signOut = async (): Promise<void> => {
+    await signOutUser();
+    setAuthUserId(null);
+    setTrips([]);
+    setExpenses([]);
+    setSettlements([]);
+    setInvites([]);
+    setMembers([]);
+    setActivities([]);
+    navigate('/login');
+    pushToast({
+      type: 'info',
+      title: 'Signed out',
+      description: 'Your session has ended.',
+    });
+  };
+
+  const refreshWorkspace = async (): Promise<void> => {
+    if (!isCloudMode || !authUserId) return;
+    await loadCloudWorkspace(authUserId);
+  };
+
+  const importLocalTrips = async (): Promise<MigrationSummary> => {
+    if (!isCloudMode || !authUserId) {
+      return {
+        importedTrips: 0,
+        importedStops: 0,
+        importedExpenses: 0,
+        errors: ['Sign in to a Supabase account first.'],
+      };
+    }
+    const summary = await importLocalTripsToSupabase(
+      authUserId,
+      trips.map((t) => t.title)
+    );
+    await loadCloudWorkspace(authUserId);
+    if (summary.importedTrips > 0) {
+      pushToast({
+        type: 'success',
+        title: `Imported ${summary.importedTrips} local trip(s)`,
+        description: `${summary.importedStops} stops & ${summary.importedExpenses} expenses synced to Supabase.`,
+      });
+    }
+    return summary;
+  };
 
   const setActiveNav = (nav: NavSection) => {
     const targetPath = pathnameFromNav(nav);
@@ -375,8 +748,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     navigate(target);
   };
 
+  const setPreferredCurrency = (currency: CurrencyCode) => {
+    setPreferredCurrencyState(currency);
+    if (isCloudMode && authUserId) {
+      void updateProfilePreferences(authUserId, { preferredCurrency: currency });
+    }
+  };
+
   const setLanguage = (code: string, label: string) => {
     setLanguageState(code);
+    if (isCloudMode && authUserId) {
+      void updateProfilePreferences(authUserId, { language: code });
+    }
     pushToast({
       type: 'info',
       title: `Language set to ${label}`,
@@ -389,11 +772,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const setCreateTripModalOpen = (open: boolean) => {
-    if (!open) {
-      setEditingTrip(null);
-    } else {
-      setEditingTrip(null);
-    }
+    setEditingTrip(null);
     setCreateTripModalOpenState(open);
   };
 
@@ -408,6 +787,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const switchCurrentUser = (memberId: string) => {
+    if (isCloudMode) return;
     setCurrentUserId(memberId);
     const member = members.find((m) => m.id === memberId);
     if (member) {
@@ -455,7 +835,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       baseCurrency: resolvedBaseCurrency,
       exchangeRateToBase: resolvedRate,
       amountInBase: resolvedAmountInBase,
+      createdBy: payload.createdBy ?? currentUserId,
     };
+
+    if (isCloudMode && authUserId) {
+      closeQuickExpense();
+      if (editingId) {
+        void updateExpenseInDb(editingId, normalizedPayload)
+          .then((saved) => {
+            setExpenses((prev) =>
+              prev.map((e) => (e.id === editingId ? saved : e))
+            );
+            pushToast({
+              type: 'success',
+              title: 'Expense updated',
+              description: `${saved.title} (${formatCurrency(
+                saved.amount,
+                saved.currency
+              )})`,
+            });
+          })
+          .catch((err) => {
+            pushToast({
+              type: 'error',
+              title: 'Failed to update expense',
+              description: err instanceof Error ? err.message : 'Permission denied.',
+            });
+          });
+      } else {
+        void createExpenseInDb(normalizedPayload, authUserId)
+          .then(async (saved) => {
+            setExpenses((prev) => [saved, ...prev]);
+            await logActivityInDb(
+              normalizedPayload.tripId,
+              normalizedPayload.paidById,
+              'expense',
+              `added "${normalizedPayload.title}"`,
+              normalizedPayload.amount,
+              normalizedPayload.currency
+            );
+            void loadCloudWorkspace(authUserId);
+            pushToast({
+              type: 'success',
+              title: 'Expense added',
+              description: `${saved.title} · ${formatCurrency(
+                saved.amount,
+                saved.currency
+              )}`,
+            });
+          })
+          .catch((err) => {
+            pushToast({
+              type: 'error',
+              title: 'Failed to save expense',
+              description: err instanceof Error ? err.message : 'Error saving expense.',
+            });
+          });
+      }
+      return;
+    }
 
     if (editingId) {
       setExpenses((prev) =>
@@ -506,6 +944,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteExpense = (expenseId: string) => {
     const target = expenses.find((e) => e.id === expenseId);
     if (!target) return;
+
+    if (isCloudMode && authUserId) {
+      setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
+      void deleteExpenseInDb(expenseId)
+        .then(() => {
+          pushToast({
+            type: 'info',
+            title: 'Expense deleted',
+            description: target.title,
+          });
+        })
+        .catch((err) => {
+          setExpenses((prev) => [target, ...prev]);
+          pushToast({
+            type: 'error',
+            title: 'Could not delete expense',
+            description: err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
+
     setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
     pushToast({
       type: 'info',
@@ -531,9 +991,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       convertWithRate(payload.amount, resolvedRate, resolvedBaseCurrency);
     const status = payload.status ?? 'confirmed';
 
-    const newSettlement: Settlement = {
+    const normalized: Omit<Settlement, 'id'> = {
       ...payload,
-      id: `set-${Date.now()}`,
       baseCurrency: resolvedBaseCurrency,
       exchangeRateToBase: resolvedRate,
       amountInBase: resolvedAmountInBase,
@@ -546,6 +1005,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         status === 'confirmed'
           ? payload.confirmedById ?? currentUserId
           : undefined,
+      createdBy: payload.createdBy ?? currentUserId,
+    };
+
+    if (isCloudMode && authUserId) {
+      const toMember = members.find((m) => m.id === payload.toMemberId);
+      void createSettlementInDb(normalized, authUserId)
+        .then(async (saved) => {
+          setSettlements((prev) => [saved, ...prev]);
+          await logActivityInDb(
+            payload.tripId,
+            payload.fromMemberId,
+            'settlement',
+            status === 'pending'
+              ? `recorded a pending payment of ${formatCurrency(
+                  payload.amount,
+                  payload.currency
+                )} to ${toMember?.shortName ?? 'member'} via ${payload.method}`
+              : `settled ${formatCurrency(payload.amount, payload.currency)} with ${
+                  toMember?.shortName ?? 'member'
+                } via ${payload.method}`,
+            payload.amount,
+            payload.currency
+          );
+          void loadCloudWorkspace(authUserId);
+          pushToast({
+            type: status === 'pending' ? 'info' : 'success',
+            title:
+              status === 'pending'
+                ? 'Pending settlement recorded'
+                : 'Settlement confirmed',
+            description: `${formatCurrency(payload.amount, payload.currency)} via ${
+              payload.method
+            }`,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Failed to record settlement',
+            description: err instanceof Error ? err.message : 'Error.',
+          });
+        });
+      return;
+    }
+
+    const newSettlement: Settlement = {
+      ...normalized,
+      id: `set-${Date.now()}`,
     };
     setSettlements((prev) => [newSettlement, ...prev]);
     const toMember = members.find((m) => m.id === payload.toMemberId);
@@ -585,6 +1092,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const confirmSettlement = (settlementId: string) => {
     const target = settlements.find((s) => s.id === settlementId);
     if (!target || target.status === 'confirmed') return;
+
+    if (isCloudMode && authUserId) {
+      void confirmSettlementInDb(settlementId, authUserId)
+        .then(async () => {
+          setSettlements((prev) =>
+            prev.map((s) =>
+              s.id === settlementId
+                ? {
+                    ...s,
+                    status: 'confirmed',
+                    confirmedAt: new Date().toISOString(),
+                    confirmedById: authUserId,
+                  }
+                : s
+            )
+          );
+          await logActivityInDb(
+            target.tripId,
+            authUserId,
+            'settlement',
+            `confirmed ${formatCurrency(target.amount, target.currency)} settlement`,
+            target.amount,
+            target.currency
+          );
+          pushToast({
+            type: 'success',
+            title: 'Settlement confirmed',
+            description: `${formatCurrency(
+              target.amount,
+              target.currency
+            )} applied to group balances.`,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Cannot confirm settlement',
+            description: err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
+
     setSettlements((prev) =>
       prev.map((s) =>
         s.id === settlementId
@@ -620,18 +1170,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pushToast({
       type: 'success',
       title: 'Settlement confirmed',
-      description: `${formatCurrency(target.amount, target.currency)} applied to group balances.`,
+      description: `${formatCurrency(
+        target.amount,
+        target.currency
+      )} applied to group balances.`,
     });
   };
 
   const deleteSettlement = (settlementId: string) => {
     const target = settlements.find((s) => s.id === settlementId);
     if (!target) return;
+
+    if (isCloudMode && authUserId) {
+      setSettlements((prev) => prev.filter((s) => s.id !== settlementId));
+      void deleteSettlementInDb(settlementId)
+        .then(() => {
+          pushToast({
+            type: 'info',
+            title: 'Settlement removed',
+            description: `${formatCurrency(target.amount, target.currency)} (${
+              target.method
+            })`,
+          });
+        })
+        .catch((err) => {
+          setSettlements((prev) => [target, ...prev]);
+          pushToast({
+            type: 'error',
+            title: 'Could not remove settlement',
+            description: err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
+
     setSettlements((prev) => prev.filter((s) => s.id !== settlementId));
     pushToast({
       type: 'info',
       title: 'Settlement removed',
-      description: `${formatCurrency(target.amount, target.currency)} (${target.method})`,
+      description: `${formatCurrency(target.amount, target.currency)} (${
+        target.method
+      })`,
       undoLabel: 'Undo',
       onUndo: () => {
         setSettlements((prev) => [target, ...prev]);
@@ -640,14 +1219,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addTrip = (trip: Trip) => {
-    setTrips((prev) => [trip, ...prev]);
+    if (isCloudMode && authUserId) {
+      void createTripInDb(trip)
+        .then(async (newId) => {
+          for (const st of trip.stops) {
+            await insertStopInDb(newId, st);
+          }
+          for (const lg of trip.logistics) {
+            await insertLogisticsInDb(newId, lg);
+          }
+          for (const chk of trip.checklist) {
+            await insertChecklistInDb(newId, chk);
+          }
+          await loadCloudWorkspace(authUserId);
+          pushToast({
+            type: 'success',
+            title: 'Trip created',
+            description: `${trip.title} is ready for itinerary planning.`,
+          });
+          openTripWorkspace(newId);
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Failed to create trip',
+            description: err instanceof Error ? err.message : 'Error creating trip.',
+          });
+        });
+      return;
+    }
+
+    const hydrated = ensureTripMembers({
+      ...trip,
+      createdBy: trip.createdBy ?? currentUserId,
+    });
+    setTrips((prev) => [hydrated, ...prev]);
     setActivities((prev) => [
       {
         id: `act-${Date.now()}`,
-        tripId: trip.id,
+        tripId: hydrated.id,
         actorId: currentUserId,
         type: 'itinerary',
-        message: `created new trip "${trip.title}"`,
+        message: `created new trip "${hydrated.title}"`,
         timestamp: 'Just now',
       },
       ...prev,
@@ -655,9 +1268,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pushToast({
       type: 'success',
       title: 'Trip created',
-      description: `${trip.title} is ready for itinerary planning.`,
+      description: `${hydrated.title} is ready for itinerary planning.`,
     });
-    openTripWorkspace(trip.id);
+    openTripWorkspace(hydrated.id);
   };
 
   const updateTrip: AppContextValue['updateTrip'] = (tripId, updates) => {
@@ -682,6 +1295,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const nextBaseCurrency = updates.baseCurrency ?? existing.baseCurrency;
     const baseCurrencyChanged = nextBaseCurrency !== existing.baseCurrency;
+
+    if (isCloudMode && authUserId) {
+      void updateTripInDb(tripId, {
+        ...updates,
+        baseCurrency: nextBaseCurrency,
+        days: nextDays,
+      })
+        .then(async () => {
+          await logActivityInDb(
+            tripId,
+            authUserId,
+            'itinerary',
+            `updated trip details for "${updates.title ?? existing.title}"`
+          );
+          await loadCloudWorkspace(authUserId);
+          pushToast({
+            type: 'success',
+            title: 'Trip updated',
+            description: `${updates.title ?? existing.title} changes saved.`,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Only trip admins can update trip settings',
+            description: err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
 
     setTrips((prev) =>
       prev.map((t) =>
@@ -737,6 +1380,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!target) return;
     const isArchived = target.status === 'archived';
     const nextStatus: Trip['status'] = isArchived ? 'planning' : 'archived';
+
+    if (isCloudMode && authUserId) {
+      void updateTripInDb(tripId, {
+        status: nextStatus,
+        baseCurrency: target.baseCurrency,
+      })
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) => (t.id === tripId ? { ...t, status: nextStatus } : t))
+          );
+          pushToast({
+            type: 'info',
+            title: isArchived ? 'Trip restored' : 'Trip archived',
+            description: target.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Only trip admins can archive trips',
+            description: err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
+
     setTrips((prev) =>
       prev.map((t) => (t.id === tripId ? { ...t, status: nextStatus } : t))
     );
@@ -750,6 +1419,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteTrip = (tripId: string) => {
     const target = trips.find((t) => t.id === tripId);
     if (!target) return;
+
+    if (isCloudMode && authUserId) {
+      void deleteTripInDb(tripId)
+        .then(() => {
+          setTrips((prev) => prev.filter((t) => t.id !== tripId));
+          setExpenses((prev) => prev.filter((e) => e.tripId !== tripId));
+          setSettlements((prev) => prev.filter((s) => s.tripId !== tripId));
+          if (selectedTripId === tripId) navigate('/trips');
+          pushToast({
+            type: 'info',
+            title: 'Trip deleted',
+            description: target.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Only trip admins can delete trips',
+            description: err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
+
     const targetExpenses = expenses.filter((e) => e.tripId === tripId);
     const targetSettlements = settlements.filter((s) => s.tripId === tripId);
 
@@ -778,6 +1471,204 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const loadTripInvites = async (tripId: string): Promise<TripInvite[]> => {
+    if (isCloudMode) {
+      const rows = await fetchTripInvitesFromDb(tripId);
+      setInvites((prev) => [
+        ...prev.filter((i) => i.tripId !== tripId),
+        ...rows,
+      ]);
+      return rows;
+    }
+    return invites.filter((i) => i.tripId === tripId);
+  };
+
+  const createTripInvite: AppContextValue['createTripInvite'] = async (
+    tripId,
+    opts = {}
+  ) => {
+    if (isCloudMode && authUserId) {
+      const created = await createTripInviteInDb(tripId, authUserId, opts);
+      setInvites((prev) => [created, ...prev]);
+      pushToast({
+        type: 'success',
+        title: 'Invite link ready',
+        description: `Code: ${created.code}`,
+      });
+      return created;
+    }
+
+    const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const created: TripInvite = {
+      id: `inv-${Date.now()}`,
+      tripId,
+      code: `TS-${rand}`,
+      role: opts.role ?? 'member',
+      createdBy: currentUserId,
+      expiresAt: new Date(
+        Date.now() + (opts.expiresInDays ?? 7) * 86400000
+      ).toISOString(),
+      maxUses: opts.maxUses ?? null,
+      useCount: 0,
+      revokedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    setInvites((prev) => [created, ...prev]);
+    pushToast({
+      type: 'success',
+      title: 'Invite link ready',
+      description: `Code: ${created.code}`,
+    });
+    return created;
+  };
+
+  const revokeTripInvite = async (inviteId: string): Promise<void> => {
+    if (isCloudMode) {
+      await revokeTripInviteInDb(inviteId);
+    }
+    setInvites((prev) =>
+      prev.map((inv) =>
+        inv.id === inviteId
+          ? { ...inv, revokedAt: new Date().toISOString() }
+          : inv
+      )
+    );
+    pushToast({
+      type: 'info',
+      title: 'Invite revoked',
+    });
+  };
+
+  const joinTripByCode = async (code: string): Promise<string> => {
+    if (isCloudMode && authUserId) {
+      const tripId = await acceptTripInviteInDb(code);
+      await loadCloudWorkspace(authUserId);
+      pushToast({
+        type: 'success',
+        title: 'Joined trip!',
+        description: 'Welcome to the collaborative workspace.',
+      });
+      return tripId;
+    }
+
+    const found = invites.find(
+      (i) => i.code.toUpperCase() === code.trim().toUpperCase()
+    );
+    if (!found) {
+      throw new Error('Invalid invite code');
+    }
+    if (found.revokedAt) {
+      throw new Error('This invite link has been revoked');
+    }
+    if (new Date(found.expiresAt).getTime() <= Date.now()) {
+      throw new Error('This invite link has expired');
+    }
+    if (found.maxUses && found.useCount >= found.maxUses) {
+      throw new Error('This invite link has reached its usage limit');
+    }
+
+    const nowIso = new Date().toISOString();
+    setTrips((prev) =>
+      prev.map((t) => {
+        if (t.id !== found.tripId) return t;
+        const hydrated = ensureTripMembers(t);
+        const existingTm = hydrated.tripMembers?.find(
+          (tm) => tm.memberId === currentUserId
+        );
+        const nextMembers = existingTm
+          ? (hydrated.tripMembers ?? []).map((tm) =>
+              tm.memberId === currentUserId
+                ? { ...tm, status: 'active' as const, leftAt: null, joinedAt: nowIso }
+                : tm
+            )
+          : [
+              ...(hydrated.tripMembers ?? []),
+              {
+                id: `tm-${Date.now()}`,
+                tripId: t.id,
+                memberId: currentUserId,
+                role: found.role,
+                status: 'active' as const,
+                joinedAt: nowIso,
+                leftAt: null,
+              },
+            ];
+        return {
+          ...hydrated,
+          memberIds: Array.from(new Set([...hydrated.memberIds, currentUserId])),
+          tripMembers: nextMembers,
+        };
+      })
+    );
+    setInvites((prev) =>
+      prev.map((i) =>
+        i.id === found.id ? { ...i, useCount: i.useCount + 1 } : i
+      )
+    );
+    pushToast({
+      type: 'success',
+      title: 'Joined trip!',
+    });
+    return found.tripId;
+  };
+
+  const updateTripMemberRole = async (
+    tripId: string,
+    memberId: string,
+    role: TripMemberRole
+  ): Promise<void> => {
+    if (isCloudMode) {
+      await updateTripMemberRoleInDb(tripId, memberId, role);
+    }
+    setTrips((prev) =>
+      prev.map((t) => {
+        if (t.id !== tripId) return t;
+        const hydrated = ensureTripMembers(t);
+        return {
+          ...hydrated,
+          tripMembers: (hydrated.tripMembers ?? []).map((tm) =>
+            tm.memberId === memberId ? { ...tm, role } : tm
+          ),
+        };
+      })
+    );
+    pushToast({
+      type: 'success',
+      title: `Member role updated to ${role}`,
+    });
+  };
+
+  const updateTripMemberStatus = async (
+    tripId: string,
+    memberId: string,
+    status: TripMemberStatus
+  ): Promise<void> => {
+    if (isCloudMode) {
+      await updateTripMemberStatusInDb(tripId, memberId, status);
+    }
+    const leftAt = status === 'active' ? null : new Date().toISOString();
+    setTrips((prev) =>
+      prev.map((t) => {
+        if (t.id !== tripId) return t;
+        const hydrated = ensureTripMembers(t);
+        return {
+          ...hydrated,
+          tripMembers: (hydrated.tripMembers ?? []).map((tm) =>
+            tm.memberId === memberId ? { ...tm, status, leftAt } : tm
+          ),
+        };
+      })
+    );
+    pushToast({
+      type: 'info',
+      title: `Member marked as ${status}`,
+      description:
+        status === 'active'
+          ? 'Member can participate in new shared expenses.'
+          : 'Excluded from new splits while preserving historical balances.',
+    });
+  };
+
   const refreshDriveLegsAsync = useCallback(
     (tripId: string, stops: ItineraryStop[]) => {
       const ordered = [...stops].sort(
@@ -793,23 +1684,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ) {
           void computeRouteLeg(curr, next, 'drive').then((leg) => {
             if (leg.source !== 'osrm') return;
+            const seg = transitSegmentFromRoute(leg, curr.transitToNext?.notes);
+            if (isCloudMode) {
+              void updateStopInDb(curr.id, { transitToNext: seg });
+            }
             setTrips((prev) =>
               prev.map((t) => {
                 if (t.id !== tripId) return t;
                 return {
                   ...t,
-                  stops: t.stops.map((s) => {
-                    if (s.id !== curr.id || s.transitToNext?.mode !== 'drive') {
-                      return s;
-                    }
-                    return {
-                      ...s,
-                      transitToNext: transitSegmentFromRoute(
-                        leg,
-                        s.transitToNext?.notes
-                      ),
-                    };
-                  }),
+                  stops: t.stops.map((s) =>
+                    s.id !== curr.id || s.transitToNext?.mode !== 'drive'
+                      ? s
+                      : { ...s, transitToNext: seg }
+                  ),
                 };
               })
             );
@@ -817,7 +1705,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     },
-    []
+    [isCloudMode]
   );
 
   const recalculateStopEstimates = (stops: ItineraryStop[]): ItineraryStop[] => {
@@ -852,19 +1740,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return stops.map((s) => updatedById.get(s.id) ?? s);
   };
 
-  const addItineraryStop: AppContextValue['addItineraryStop'] = (tripId, stop) => {
+  const addItineraryStop: AppContextValue['addItineraryStop'] = (
+    tripId,
+    stop
+  ) => {
+    const trip = trips.find((t) => t.id === tripId);
+    const dayStops =
+      trip?.stops.filter((s) => s.dayIndex === stop.dayIndex) ?? [];
+    const newStopDraft: Omit<ItineraryStop, 'id'> = {
+      ...stop,
+      order: dayStops.length,
+    };
+
+    if (isCloudMode && authUserId) {
+      void insertStopInDb(tripId, newStopDraft)
+        .then(async (saved) => {
+          const nextStops = recalculateStopEstimates([
+            ...(trip?.stops ?? []),
+            saved,
+          ]);
+          setTrips((prev) =>
+            prev.map((t) => (t.id === tripId ? { ...t, stops: nextStops } : t))
+          );
+          refreshDriveLegsAsync(tripId, nextStops);
+          await logActivityInDb(
+            tripId,
+            authUserId,
+            'itinerary',
+            `added "${stop.title}" to Day ${stop.dayIndex + 1}`
+          );
+          pushToast({
+            type: 'success',
+            title: 'Stop added to itinerary',
+            description: stop.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not add stop',
+            description: err instanceof Error ? err.message : 'Error.',
+          });
+        });
+      return;
+    }
+
     let nextStopsSnapshot: ItineraryStop[] = [];
     setTrips((prev) =>
-      prev.map((trip) => {
-        if (trip.id !== tripId) return trip;
-        const dayStops = trip.stops.filter((s) => s.dayIndex === stop.dayIndex);
+      prev.map((t) => {
+        if (t.id !== tripId) return t;
+        const existingDayStops = t.stops.filter(
+          (s) => s.dayIndex === stop.dayIndex
+        );
         const newStop: ItineraryStop = {
           ...stop,
           id: `stop-${Date.now()}`,
-          order: dayStops.length,
+          order: existingDayStops.length,
         };
-        nextStopsSnapshot = recalculateStopEstimates([...trip.stops, newStop]);
-        return { ...trip, stops: nextStopsSnapshot };
+        nextStopsSnapshot = recalculateStopEstimates([...t.stops, newStop]);
+        return { ...t, stops: nextStopsSnapshot };
       })
     );
     if (nextStopsSnapshot.length > 0) {
@@ -910,12 +1844,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...updates,
             dayIndex: targetDay,
             order: dayChanged
-              ? trip.stops.filter((x) => x.dayIndex === targetDay && x.id !== stopId).length
+              ? trip.stops.filter(
+                  (x) => x.dayIndex === targetDay && x.id !== stopId
+                ).length
               : updates.order ?? s.order,
           };
         });
 
-        // Re-index order cleanly on affected days
         if (dayChanged) {
           const reindexDay = (dayIdx: number, list: ItineraryStop[]) => {
             const ordered = list
@@ -936,6 +1871,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ...trip, stops: nextStopsSnapshot };
       })
     );
+
+    if (isCloudMode) {
+      for (const st of nextStopsSnapshot) {
+        void updateStopInDb(st.id, st);
+      }
+    }
 
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
@@ -959,17 +1900,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (targetDayIndex < 0 || targetDayIndex >= trip.days.length) return;
 
     updateItineraryStop(tripId, stopId, { dayIndex: targetDayIndex });
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
+    if (isCloudMode && authUserId) {
+      void logActivityInDb(
         tripId,
-        actorId: currentUserId,
-        type: 'itinerary',
-        message: `moved "${stop.title}" to Day ${targetDayIndex + 1}`,
-        timestamp: 'Just now',
-      },
-      ...prev,
-    ]);
+        authUserId,
+        'itinerary',
+        `moved "${stop.title}" to Day ${targetDayIndex + 1}`
+      );
+    } else {
+      setActivities((prev) => [
+        {
+          id: `act-${Date.now()}`,
+          tripId,
+          actorId: currentUserId,
+          type: 'itinerary',
+          message: `moved "${stop.title}" to Day ${targetDayIndex + 1}`,
+          timestamp: 'Just now',
+        },
+        ...prev,
+      ]);
+    }
   };
 
   const deleteItineraryStop = (tripId: string, stopId: string) => {
@@ -985,6 +1935,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ...t, stops: nextStopsSnapshot };
       })
     );
+
+    if (isCloudMode) {
+      void deleteStopInDb(stopId).catch((err) => {
+        pushToast({
+          type: 'error',
+          title: 'Could not delete stop',
+          description: err instanceof Error ? err.message : 'Error.',
+        });
+      });
+      if (nextStopsSnapshot.length > 0) {
+        refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+      }
+      if (removed) {
+        pushToast({
+          type: 'info',
+          title: 'Stop removed',
+          description: removed.title,
+        });
+      }
+      return;
+    }
+
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
@@ -1040,6 +2012,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       })
     );
+    if (isCloudMode) {
+      for (const st of nextStopsSnapshot) {
+        void updateStopInDb(st.id, st);
+      }
+    }
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
@@ -1069,6 +2046,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ...t, stops: nextStopsSnapshot };
       })
     );
+    if (isCloudMode) {
+      const updatedStop = nextStopsSnapshot.find((s) => s.id === stopId);
+      if (updatedStop) {
+        void updateStopInDb(stopId, {
+          transitToNext: updatedStop.transitToNext,
+        });
+      }
+    }
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
@@ -1078,6 +2063,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     tripId,
     item
   ) => {
+    if (isCloudMode && authUserId) {
+      void insertLogisticsInDb(tripId, item)
+        .then(async (saved) => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId ? { ...t, logistics: [...t.logistics, saved] } : t
+            )
+          );
+          await logActivityInDb(
+            tripId,
+            authUserId,
+            'itinerary',
+            `added booking "${item.title}"`
+          );
+          pushToast({
+            type: 'success',
+            title: 'Booking added',
+            description: item.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Failed to add booking',
+            description: err instanceof Error ? err.message : 'Error.',
+          });
+        });
+      return;
+    }
+
     const newItem: TravelLogistics = {
       ...item,
       id: `log-${Date.now()}`,
@@ -1122,6 +2137,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : t
       )
     );
+    if (isCloudMode) {
+      void updateLogisticsInDb(itemId, updates);
+    }
     pushToast({
       type: 'success',
       title: 'Booking updated',
@@ -1139,6 +2157,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : t
       )
     );
+    if (isCloudMode) {
+      void deleteLogisticsInDb(itemId);
+      if (removed) {
+        pushToast({
+          type: 'info',
+          title: 'Booking removed',
+          description: removed.title,
+        });
+      }
+      return;
+    }
     if (removed) {
       pushToast({
         type: 'info',
@@ -1159,6 +2188,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleChecklistItem = (tripId: string, itemId: string) => {
+    const trip = trips.find((t) => t.id === tripId);
+    const current = trip?.checklist.find((c) => c.id === itemId);
+    const nextCompleted = current ? !current.completed : true;
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
@@ -1170,6 +2202,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       })
     );
+    if (isCloudMode) {
+      void updateChecklistInDb(itemId, { completed: nextCompleted });
+    }
   };
 
   const addChecklistItem = (
@@ -1178,6 +2213,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     group: 'Documents' | 'Packing' | 'Bookings',
     assignedTo?: string
   ) => {
+    const payload: Omit<ChecklistItem, 'id'> = {
+      label,
+      assignedTo: assignedTo ?? currentUserId,
+      completed: false,
+      group,
+    };
+    if (isCloudMode) {
+      void insertChecklistInDb(tripId, payload).then((saved) => {
+        setTrips((prev) =>
+          prev.map((t) =>
+            t.id === tripId ? { ...t, checklist: [...t.checklist, saved] } : t
+          )
+        );
+      });
+      return;
+    }
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
@@ -1186,11 +2237,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           checklist: [
             ...t.checklist,
             {
+              ...payload,
               id: `chk-${Date.now()}`,
-              label,
-              assignedTo: assignedTo ?? currentUserId,
-              completed: false,
-              group,
             },
           ],
         };
@@ -1208,6 +2256,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : t
       )
     );
+    if (isCloudMode) {
+      void deleteChecklistInDb(itemId);
+      if (removed) {
+        pushToast({
+          type: 'info',
+          title: 'Checklist item deleted',
+          description: removed.label,
+        });
+      }
+      return;
+    }
     if (removed) {
       pushToast({
         type: 'info',
@@ -1243,6 +2302,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       })
     );
+    if (isCloudMode) {
+      void updateChecklistInDb(itemId, { assignedTo });
+    }
   };
 
   const markNotificationRead = (id: string) => {
@@ -1264,6 +2326,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const triggerSyncPreview = () => {
+    if (isCloudMode && authUserId) {
+      setIsSyncing(true);
+      void loadCloudWorkspace(authUserId).finally(() => {
+        setIsSyncing(false);
+        pushToast({
+          type: 'success',
+          title: 'Synced with Supabase',
+          description: 'All collaborative trips and balances are up to date.',
+        });
+      });
+      return;
+    }
     setIsSyncing(true);
     setTimeout(() => {
       setIsSyncing(false);
@@ -1276,12 +2350,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetDemoData = () => {
+    if (isCloudMode) return;
     localStorage.removeItem(STORAGE_KEY);
     setCurrentUserId('m1');
-    setPreferredCurrency('USD');
-    setTrips(INITIAL_TRIPS);
+    setPreferredCurrencyState('USD');
+    setTrips(SEED_TRIPS_WITH_MEMBERS);
     setExpenses(INITIAL_EXPENSES);
     setSettlements(INITIAL_SETTLEMENTS);
+    setInvites([]);
     setActivities(INITIAL_ACTIVITIES);
     setNotifications(INITIAL_NOTIFICATIONS);
     navigate('/');
@@ -1292,9 +2368,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const isAuthenticated = isCloudMode ? Boolean(authUserId) : true;
+
   return (
     <AppContext.Provider
       value={{
+        isCloudMode,
+        authLoading,
+        isAuthenticated,
+        dataLoading,
+        hasPendingLocalMigration,
         currentUserId,
         currentUser,
         preferredCurrency,
@@ -1305,6 +2388,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         trips,
         expenses,
         settlements,
+        invites,
         activities,
         notifications,
         toasts,
@@ -1313,6 +2397,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createTripModalOpen,
         editingTrip,
         confirmDialog,
+        isCurrentUserTripAdmin,
+        canCurrentUserEditExpense,
+        signIn,
+        signUp,
+        signOut,
+        refreshWorkspace,
+        importLocalTrips,
         setActiveNav,
         openTripWorkspace,
         closeTripWorkspace,
@@ -1333,6 +2424,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateTrip,
         archiveTrip,
         deleteTrip,
+        loadTripInvites,
+        createTripInvite,
+        revokeTripInvite,
+        joinTripByCode,
+        updateTripMemberRole,
+        updateTripMemberStatus,
         addItineraryStop,
         updateItineraryStop,
         deleteItineraryStop,

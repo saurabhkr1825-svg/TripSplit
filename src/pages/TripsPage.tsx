@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { BookOpen, Calendar, Compass, MapPin, Plus, Search } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { BookOpen, Calendar, Compass, Link2, MapPin, Plus, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TripStatus } from '../types';
 import {
@@ -15,6 +16,7 @@ import { Card } from '../components/ui/Card';
 import { EmptyState } from '../components/ui/EmptyState';
 
 export const TripsPage: React.FC = () => {
+  const navigate = useNavigate();
   const {
     trips,
     openTripWorkspace,
@@ -52,6 +54,13 @@ export const TripsPage: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-2.5 flex-wrap">
+          <Button
+            variant="secondary"
+            onClick={() => navigate('/join')}
+          >
+            <Link2 className="h-4 w-4 text-[#0D9488]" />
+            Join via Code
+          </Button>
           <Button
             variant="secondary"
             onClick={() => setActiveNav('templates')}

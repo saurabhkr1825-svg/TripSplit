@@ -1,4 +1,12 @@
-import { CurrencyCode, Expense, Member, Settlement, SplitType } from '../types';
+import {
+  CurrencyCode,
+  Expense,
+  Member,
+  Settlement,
+  SplitType,
+  Trip,
+  TripMember,
+} from '../types';
 import {
   fromMinorUnits,
   getCurrencyDecimals,
@@ -416,4 +424,51 @@ export function calculateStopExpensesTotal(
 
 export function getMemberById(members: Member[], id: string): Member | undefined {
   return members.find((m) => m.id === id);
+}
+
+/**
+ * Join/leave timestamp rules for late-joiner protection and early-departure handling:
+ * - A member is eligible for an expense on `expenseDate` (YYYY-MM-DD) only if
+ *   `expenseDate >= joinedDay` AND (`!leftDay || expenseDate <= leftDay`).
+ * - If `status === 'inactive'` and no `leftAt` is recorded, they are excluded from new splits.
+ */
+export function isMemberEligibleForExpense(
+  membership: Pick<TripMember, 'status' | 'joinedAt' | 'leftAt'>,
+  expenseDate: string
+): boolean {
+  const expDay = expenseDate.slice(0, 10);
+  const joinedDay = membership.joinedAt.slice(0, 10);
+  if (expDay < joinedDay) {
+    return false; // Late-joiner protection
+  }
+
+  if (membership.leftAt) {
+    const leftDay = membership.leftAt.slice(0, 10);
+    if (expDay > leftDay) {
+      return false; // Early-departure handling
+    }
+    return true;
+  }
+
+  return membership.status === 'active';
+}
+
+/**
+ * Returns eligible participant IDs for an expense on `expenseDate` based on trip membership
+ * join/leave timestamps (falling back to `trip.memberIds` for legacy data without `tripMembers`).
+ */
+export function getEligibleParticipantIds(
+  trip: Pick<Trip, 'memberIds' | 'tripMembers'> | undefined,
+  expenseDate: string
+): string[] {
+  if (!trip) return [];
+  if (!trip.tripMembers || trip.tripMembers.length === 0) {
+    return trip.memberIds;
+  }
+
+  const eligible = trip.tripMembers
+    .filter((tm) => isMemberEligibleForExpense(tm, expenseDate))
+    .map((tm) => tm.memberId);
+
+  return eligible;
 }

@@ -5,10 +5,12 @@ import {
   calculateMemberBalances,
   calculateStopExpensesTotal,
   computeSplits,
+  getEligibleParticipantIds,
+  isMemberEligibleForExpense,
   simplifyDebts,
 } from '../settlements';
 import { fromMinorUnits, toMinorUnits } from '../currency';
-import { CurrencyCode, Expense, Settlement } from '../../types';
+import { CurrencyCode, Expense, Settlement, Trip } from '../../types';
 import {
   INITIAL_EXPENSES,
   INITIAL_SETTLEMENTS,
@@ -424,5 +426,80 @@ describe('settlement confirmation, deletion & mixed-currency stop totals', () =>
         expect(simplifyDebts(balances, trip.baseCurrency)).toEqual([]);
       }
     }
+  });
+});
+
+describe('late-joiner protection & early-departure handling', () => {
+  const tripFixture: Pick<Trip, 'memberIds' | 'tripMembers'> = {
+    memberIds: ['admin', 'early-leaver', 'late-joiner', 'paused'],
+    tripMembers: [
+      {
+        id: 'tm-1',
+        tripId: 'trip-1',
+        memberId: 'admin',
+        role: 'admin',
+        status: 'active',
+        joinedAt: '2026-07-01T00:00:00Z',
+        leftAt: null,
+      },
+      {
+        id: 'tm-2',
+        tripId: 'trip-1',
+        memberId: 'early-leaver',
+        role: 'member',
+        status: 'departed',
+        joinedAt: '2026-07-01T00:00:00Z',
+        leftAt: '2026-07-03T18:00:00Z',
+      },
+      {
+        id: 'tm-3',
+        tripId: 'trip-1',
+        memberId: 'late-joiner',
+        role: 'member',
+        status: 'active',
+        joinedAt: '2026-07-04T09:00:00Z',
+        leftAt: null,
+      },
+      {
+        id: 'tm-4',
+        tripId: 'trip-1',
+        memberId: 'paused',
+        role: 'member',
+        status: 'inactive',
+        joinedAt: '2026-07-01T00:00:00Z',
+        leftAt: null,
+      },
+    ],
+  };
+
+  it('excludes late joiners from pre-join expenses and inactive members without leftAt', () => {
+    expect(getEligibleParticipantIds(tripFixture, '2026-07-02')).toEqual([
+      'admin',
+      'early-leaver',
+    ]);
+  });
+
+  it('keeps early-departure members eligible on or before leftAt, and excludes them after', () => {
+    expect(
+      isMemberEligibleForExpense(tripFixture.tripMembers![1], '2026-07-03')
+    ).toBe(true);
+    expect(
+      isMemberEligibleForExpense(tripFixture.tripMembers![1], '2026-07-04')
+    ).toBe(false);
+
+    // On July 4, late-joiner is now eligible while early-leaver has departed
+    expect(getEligibleParticipantIds(tripFixture, '2026-07-04')).toEqual([
+      'admin',
+      'late-joiner',
+    ]);
+  });
+
+  it('falls back cleanly to memberIds for legacy trips without tripMembers', () => {
+    expect(
+      getEligibleParticipantIds(
+        { memberIds: ['m1', 'm2'] },
+        '2026-07-02'
+      )
+    ).toEqual(['m1', 'm2']);
   });
 });

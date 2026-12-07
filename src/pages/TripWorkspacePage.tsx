@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Route,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ItineraryStop, Trip } from '../types';
@@ -31,6 +32,7 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { EmptyState } from '../components/ui/EmptyState';
 import { AddStopModal } from '../components/trips/AddStopModal';
+import { TripMembersModal } from '../components/trips/TripMembersModal';
 import { InteractiveRouteMap } from '../components/trips/InteractiveRouteMap';
 import { ItineraryTimeline } from '../components/trips/ItineraryTimeline';
 import { LogisticsPanel } from '../components/trips/LogisticsPanel';
@@ -62,6 +64,8 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
     deleteTrip,
     deleteExpense,
     showConfirm,
+    isCurrentUserTripAdmin,
+    canCurrentUserEditExpense,
   } = useApp();
 
   const trip =
@@ -88,6 +92,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
   const [addStopOpen, setAddStopOpen] = useState(false);
   const [addStopDay, setAddStopDay] = useState(0);
   const [editingStop, setEditingStop] = useState<ItineraryStop | null>(null);
+  const [membersModalOpen, setMembersModalOpen] = useState(false);
 
   useEffect(() => {
     setSelectedDayIndex('all');
@@ -104,6 +109,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
   }
 
   const tripMembers = members.filter((m) => trip.memberIds.includes(m.id));
+  const isAdmin = isCurrentUserTripAdmin(trip);
   const tripExpenses = expenses.filter((e) => e.tripId === trip.id);
   const totalSpent = fromMinorUnits(
     tripExpenses.reduce(
@@ -186,6 +192,14 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                   <span className="text-xs text-[#64748B]">
                     {tripMembers.length} travelers
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setMembersModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EDF2FF] hover:border-[#C7D2FE] text-[11px] font-semibold text-[#3B5BDB] transition-colors cursor-pointer"
+                  >
+                    <Users className="h-3 w-3" />
+                    Members &amp; Invites
+                  </button>
                 </div>
               </div>
             </div>
@@ -213,53 +227,57 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => openTripModal(trip)}
-                  aria-label="Edit trip details"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  Edit Trip
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => archiveTrip(trip.id)}
-                  aria-label={
-                    trip.status === 'archived' ? 'Restore trip' : 'Archive trip'
-                  }
-                >
-                  {trip.status === 'archived' ? (
-                    <>
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      Restore
-                    </>
-                  ) : (
-                    <>
-                      <Archive className="h-3.5 w-3.5" />
-                      Archive
-                    </>
-                  )}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    showConfirm({
-                      title: 'Delete trip?',
-                      description: `Delete "${trip.title}" along with its ${tripExpenses.length} expenses and itinerary stops?`,
-                      confirmLabel: 'Delete Trip',
-                      variant: 'danger',
-                      onConfirm: () => deleteTrip(trip.id),
-                    })
-                  }
-                  aria-label="Delete trip"
-                  className="text-[#E11D48] hover:bg-[#FFF1F2] hover:border-[#FECDD3]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete
-                </Button>
+                {isAdmin && (
+                  <>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openTripModal(trip)}
+                      aria-label="Edit trip details"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Edit Trip
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => archiveTrip(trip.id)}
+                      aria-label={
+                        trip.status === 'archived' ? 'Restore trip' : 'Archive trip'
+                      }
+                    >
+                      {trip.status === 'archived' ? (
+                        <>
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Restore
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="h-3.5 w-3.5" />
+                          Archive
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        showConfirm({
+                          title: 'Delete trip?',
+                          description: `Delete "${trip.title}" along with its ${tripExpenses.length} expenses and itinerary stops?`,
+                          confirmLabel: 'Delete Trip',
+                          variant: 'danger',
+                          onConfirm: () => deleteTrip(trip.id),
+                        })
+                      }
+                      aria-label="Delete trip"
+                      className="text-[#E11D48] hover:bg-[#FFF1F2] hover:border-[#FECDD3]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </Button>
+                  </>
+                )}
                 <Button
                   variant="coral"
                   onClick={() => openQuickExpense({ tripId: trip.id })}
@@ -513,37 +531,41 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                               {formatCurrency(exp.amount, exp.currency)}
                             </td>
                             <td className="py-3 px-4 text-right">
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openQuickExpense({ editingExpense: exp })
-                                  }
-                                  aria-label={`Edit ${exp.title}`}
-                                  className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    showConfirm({
-                                      title: 'Delete expense?',
-                                      description: `Remove "${exp.title}" (${formatCurrency(
-                                        exp.amount,
-                                        exp.currency
-                                      )}) from ${trip.title}?`,
-                                      confirmLabel: 'Delete',
-                                      variant: 'danger',
-                                      onConfirm: () => deleteExpense(exp.id),
-                                    })
-                                  }
-                                  aria-label={`Delete ${exp.title}`}
-                                  className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
+                              {canCurrentUserEditExpense(trip, exp) ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openQuickExpense({ editingExpense: exp })
+                                    }
+                                    aria-label={`Edit ${exp.title}`}
+                                    className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      showConfirm({
+                                        title: 'Delete expense?',
+                                        description: `Remove "${exp.title}" (${formatCurrency(
+                                          exp.amount,
+                                          exp.currency
+                                        )}) from ${trip.title}?`,
+                                        confirmLabel: 'Delete',
+                                        variant: 'danger',
+                                        onConfirm: () => deleteExpense(exp.id),
+                                      })
+                                    }
+                                    aria-label={`Delete ${exp.title}`}
+                                    className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[#94A3B8]">—</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -568,6 +590,12 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
         trip={trip}
         defaultDayIndex={addStopDay}
         editingStop={editingStop}
+      />
+
+      <TripMembersModal
+        open={membersModalOpen}
+        onClose={() => setMembersModalOpen(false)}
+        trip={trip}
       />
     </div>
   );

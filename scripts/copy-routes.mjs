@@ -15,6 +15,7 @@ const routes = [
   'hotels',
   'login',
   'register',
+  'join',
   'settings',
 ];
 
