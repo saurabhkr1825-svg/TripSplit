@@ -1,0 +1,428 @@
+import { describe, expect, it } from 'vitest';
+import {
+  allocateMinorUnits,
+  calculateDirectDebts,
+  calculateMemberBalances,
+  calculateStopExpensesTotal,
+  computeSplits,
+  simplifyDebts,
+} from '../settlements';
+import { fromMinorUnits, toMinorUnits } from '../currency';
+import { CurrencyCode, Expense, Settlement } from '../../types';
+import {
+  INITIAL_EXPENSES,
+  INITIAL_SETTLEMENTS,
+  INITIAL_TRIPS,
+} from '../../data/mockData';
+
+function sumSplitsMinor(
+  splits: { amount: number }[],
+  currency: CurrencyCode
+): number {
+  return splits.reduce((acc, s) => acc + toMinorUnits(s.amount, currency), 0);
+}
+
+function makeExpense(overrides: Partial<Expense> & Pick<Expense, 'id' | 'amount' | 'currency' | 'paidById' | 'splits'>): Expense {
+  return {
+    tripId: 'trip-1',
+    title: 'Test expense',
+    amountInBase: overrides.amountInBase ?? overrides.amount,
+    date: '2026-12-07',
+    category: 'Food & Dining',
+    splitType: 'equal',
+    createdAt: '2026-12-07T12:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('split rounding & exact minor-unit allocation', () => {
+  it('allocates equal splits without losing or inventing minor units', () => {
+    const cases: { amount: number; currency: CurrencyCode; count: number }[] = [
+      { amount: 100, currency: 'USD', count: 3 },
+      { amount: 100.01, currency: 'INR', count: 3 },
+      { amount: 1000, currency: 'JPY', count: 3 },
+      { amount: 0.05, currency: 'USD', count: 3 },
+      { amount: 999.99, currency: 'EUR', count: 7 },
+    ];
+
+    for (const c of cases) {
+      const ids = Array.from({ length: c.count }, (_, i) => `m${i + 1}`);
+      const decimals = c.currency === 'JPY' ? 0 : 2;
+      const splits = computeSplits(c.amount, ids, 'equal', {}, decimals);
+      expect(splits).toHaveLength(c.count);
+      expect(sumSplitsMinor(splits, c.currency)).toBe(
+        toMinorUnits(c.amount, c.currency)
+      );
+    }
+  });
+
+  it('fixes percentage split rounding so total always equals original expense amount', () => {
+    // Previously 33.33 + 33.33 + 33.34 of $1.00 = 0.33 + 0.33 + 0.33 = $0.99
+    const splits1 = computeSplits(
+      1.0,
+      ['a', 'b', 'c'],
+      'percentage',
+      { a: 33.33, b: 33.33, c: 33.34 },
+      2
+    );
+    expect(sumSplitsMinor(splits1, 'USD')).toBe(100);
+    expect(splits1.map((s) => s.amount)).toEqual([0.33, 0.33, 0.34]);
+
+    // Weird decimals in INR
+    const splits2 = computeSplits(
+      100.01,
+      ['a', 'b', 'c'],
+      'percentage',
+      { a: 12.5, b: 37.5, c: 50 },
+      2
+    );
+    expect(sumSplitsMinor(splits2, 'INR')).toBe(toMinorUnits(100.01, 'INR'));
+
+    // Slight rounding in UI percentages (33.3 * 3 = 99.9) still distributes 100% of totalMinor
+    const splits3 = computeSplits(
+      100,
+      ['a', 'b', 'c'],
+      'percentage',
+      { a: 33.3, b: 33.3, c: 33.3 },
+      2
+    );
+    expect(sumSplitsMinor(splits3, 'USD')).toBe(10000);
+
+    // Zero-decimal currency (JPY)
+    const splitsJpy = computeSplits(
+      1000,
+      ['a', 'b', 'c'],
+      'percentage',
+      { a: 33.3, b: 33.3, c: 33.4 },
+      0
+    );
+    expect(sumSplitsMinor(splitsJpy, 'JPY')).toBe(1000);
+  });
+
+  it('fixes shares split rounding so total always equals original expense amount', () => {
+    // Previously 1:1:1 of $100 gave 33.33 * 3 = $99.99
+    const splits1 = computeSplits(
+      100,
+      ['a', 'b', 'c'],
+      'shares',
+      { a: 1, b: 1, c: 1 },
+      2
+    );
+    expect(sumSplitsMinor(splits1, 'USD')).toBe(10000);
+    expect(splits1.map((s) => s.amount)).toEqual([33.34, 33.33, 33.33]);
+
+    // Weighted shares in INR
+    const splits2 = computeSplits(
+      99.99,
+      ['a', 'b', 'c'],
+      'shares',
+      { a: 2, b: 3, c: 5 },
+      2
+    );
+    expect(sumSplitsMinor(splits2, 'INR')).toBe(toMinorUnits(99.99, 'INR'));
+
+    // Zero-share participant gets 0 while others get full total
+    const splits3 = computeSplits(
+      50,
+      ['a', 'b', 'c'],
+      'shares',
+      { a: 0, b: 1, c: 2 },
+      2
+    );
+    expect(splits3[0].amount).toBe(0);
+    expect(sumSplitsMinor(splits3, 'USD')).toBe(5000);
+  });
+
+  it('handles allocateMinorUnits edge cases deterministically', () => {
+    expect(allocateMinorUnits(100, [])).toEqual([]);
+    expect(allocateMinorUnits(0, [1, 2])).toEqual([0, 0]);
+    expect(allocateMinorUnits(100, [0, 0])).toEqual([0, 0]);
+    expect(allocateMinorUnits(10, [1, 1, 1])).toEqual([4, 3, 3]);
+  });
+});
+
+describe('circular debts & minimum-transaction settlement', () => {
+  it('cancels a pure 3-member circular debt (A->B->C->A) to 0 transactions', () => {
+    const members = ['A', 'B', 'C'];
+    const expenses: Expense[] = [
+      // B paid $50 for A
+      makeExpense({
+        id: 'e1',
+        amount: 50,
+        currency: 'USD',
+        paidById: 'B',
+        splits: [{ memberId: 'A', amount: 50 }],
+      }),
+      // C paid $50 for B
+      makeExpense({
+        id: 'e2',
+        amount: 50,
+        currency: 'USD',
+        paidById: 'C',
+        splits: [{ memberId: 'B', amount: 50 }],
+      }),
+      // A paid $50 for C
+      makeExpense({
+        id: 'e3',
+        amount: 50,
+        currency: 'USD',
+        paidById: 'A',
+        splits: [{ memberId: 'C', amount: 50 }],
+      }),
+    ];
+
+    const direct = calculateDirectDebts(members, expenses, [], 'USD');
+    expect(direct).toHaveLength(3);
+
+    const balances = calculateMemberBalances(members, expenses, [], 'USD');
+    expect(balances.every((b) => b.netBalance === 0)).toBe(true);
+
+    const simplified = simplifyDebts(balances, 'USD');
+    expect(simplified).toEqual([]);
+  });
+
+  it('collapses a 4-member linear debt chain (A->B->C->D) into 1 transaction', () => {
+    const members = ['A', 'B', 'C', 'D'];
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'e1',
+        amount: 100,
+        currency: 'INR',
+        paidById: 'B',
+        splits: [{ memberId: 'A', amount: 100 }],
+      }),
+      makeExpense({
+        id: 'e2',
+        amount: 100,
+        currency: 'INR',
+        paidById: 'C',
+        splits: [{ memberId: 'B', amount: 100 }],
+      }),
+      makeExpense({
+        id: 'e3',
+        amount: 100,
+        currency: 'INR',
+        paidById: 'D',
+        splits: [{ memberId: 'C', amount: 100 }],
+      }),
+    ];
+
+    const balances = calculateMemberBalances(members, expenses, [], 'INR');
+    const simplified = simplifyDebts(balances, 'INR');
+    expect(simplified).toEqual([
+      { fromMemberId: 'A', toMemberId: 'D', amount: 100 },
+    ]);
+  });
+
+  it('simplifies asymmetric circular debt & reduces transactions via exact pair matching', () => {
+    // Net balances: A: -50, B: -30, C: +50, D: +30 -> should match A->C (50) and B->D (30) in 2 transfers
+    const transfers = simplifyDebts(
+      [
+        { memberId: 'A', paid: 0, consumed: 50, settlementsPaid: 0, settlementsReceived: 0, netBalance: -50 },
+        { memberId: 'B', paid: 0, consumed: 30, settlementsPaid: 0, settlementsReceived: 0, netBalance: -30 },
+        { memberId: 'C', paid: 50, consumed: 0, settlementsPaid: 0, settlementsReceived: 0, netBalance: 50 },
+        { memberId: 'D', paid: 30, consumed: 0, settlementsPaid: 0, settlementsReceived: 0, netBalance: 30 },
+      ],
+      'USD'
+    );
+    expect(transfers).toHaveLength(2);
+    expect(transfers).toContainEqual({ fromMemberId: 'A', toMemberId: 'C', amount: 50 });
+    expect(transfers).toContainEqual({ fromMemberId: 'B', toMemberId: 'D', amount: 30 });
+  });
+
+  it('zeroes out all net balances when suggested transfers are applied as confirmed settlements', () => {
+    const members = ['A', 'B', 'C', 'D'];
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'e1',
+        amount: 123.45,
+        currency: 'INR',
+        paidById: 'A',
+        splits: computeSplits(123.45, members, 'equal', {}, 2),
+      }),
+      makeExpense({
+        id: 'e2',
+        amount: 87.13,
+        currency: 'INR',
+        paidById: 'B',
+        splits: computeSplits(87.13, ['B', 'C', 'D'], 'shares', { B: 1, C: 2, D: 3 }, 2),
+      }),
+      makeExpense({
+        id: 'e3',
+        amount: 45,
+        currency: 'USD',
+        baseCurrency: 'INR',
+        exchangeRateToBase: 84,
+        amountInBase: 3780,
+        paidById: 'C',
+        splits: computeSplits(45, ['A', 'C'], 'percentage', { A: 30, C: 70 }, 2),
+      }),
+    ];
+
+    const initialBalances = calculateMemberBalances(members, expenses, [], 'INR');
+    // Conservation of money check in minor units
+    const netSumMinor = initialBalances.reduce(
+      (acc, b) => acc + toMinorUnits(b.netBalance, 'INR'),
+      0
+    );
+    expect(netSumMinor).toBe(0);
+
+    const plan = simplifyDebts(initialBalances, 'INR');
+    expect(plan.length).toBeLessThanOrEqual(members.length - 1);
+
+    const settlements: Settlement[] = plan.map((tr, i) => ({
+      id: `s-${i}`,
+      tripId: 'trip-1',
+      fromMemberId: tr.fromMemberId,
+      toMemberId: tr.toMemberId,
+      amount: tr.amount,
+      currency: 'INR',
+      method: 'Wise',
+      date: '2026-12-07',
+      status: 'confirmed',
+    }));
+
+    const finalBalances = calculateMemberBalances(
+      members,
+      expenses,
+      settlements,
+      'INR'
+    );
+    expect(finalBalances.every((b) => b.netBalance === 0)).toBe(true);
+    expect(simplifyDebts(finalBalances, 'INR')).toEqual([]);
+  });
+});
+
+describe('settlement confirmation, deletion & mixed-currency stop totals', () => {
+  it('excludes pending settlements until confirmed and restores balance on deletion', () => {
+    const members = ['A', 'B'];
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'e1',
+        amount: 1000,
+        currency: 'INR',
+        paidById: 'A',
+        splits: [
+          { memberId: 'A', amount: 500 },
+          { memberId: 'B', amount: 500 },
+        ],
+      }),
+    ];
+
+    const pendingSettlement: Settlement = {
+      id: 'set-p1',
+      tripId: 'trip-1',
+      fromMemberId: 'B',
+      toMemberId: 'A',
+      amount: 500,
+      currency: 'INR',
+      method: 'Wise',
+      date: '2026-12-07',
+      status: 'pending',
+    };
+
+    // Pending settlement does NOT clear debt yet
+    const balPending = calculateMemberBalances(
+      members,
+      expenses,
+      [pendingSettlement],
+      'INR'
+    );
+    expect(balPending.find((b) => b.memberId === 'B')?.netBalance).toBe(-500);
+    expect(simplifyDebts(balPending, 'INR')).toEqual([
+      { fromMemberId: 'B', toMemberId: 'A', amount: 500 },
+    ]);
+    expect(calculateDirectDebts(members, expenses, [pendingSettlement], 'INR')).toEqual([
+      { fromMemberId: 'B', toMemberId: 'A', amount: 500 },
+    ]);
+
+    // Once confirmed, debt is cleared
+    const confirmedSettlement: Settlement = {
+      ...pendingSettlement,
+      status: 'confirmed',
+    };
+    const balConfirmed = calculateMemberBalances(
+      members,
+      expenses,
+      [confirmedSettlement],
+      'INR'
+    );
+    expect(balConfirmed.every((b) => b.netBalance === 0)).toBe(true);
+    expect(simplifyDebts(balConfirmed, 'INR')).toEqual([]);
+
+    // Deleting the settlement restores the original debt
+    const balDeleted = calculateMemberBalances(members, expenses, [], 'INR');
+    expect(balDeleted.find((b) => b.memberId === 'B')?.netBalance).toBe(-500);
+  });
+
+  it('computes mixed-currency stop totals accurately using FX snapshots', () => {
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'e1',
+        amount: 100,
+        currency: 'EUR',
+        baseCurrency: 'EUR',
+        amountInBase: 100,
+        paidById: 'A',
+        splits: [{ memberId: 'A', amount: 100 }],
+        linkedStopId: 'stop-1',
+      }),
+      makeExpense({
+        id: 'e2',
+        amount: 100,
+        currency: 'USD',
+        baseCurrency: 'EUR',
+        exchangeRateToBase: 0.92,
+        amountInBase: 92,
+        paidById: 'A',
+        splits: [{ memberId: 'A', amount: 100 }],
+        linkedStopId: 'stop-1',
+      }),
+      makeExpense({
+        id: 'e3',
+        amount: 8400,
+        currency: 'INR',
+        baseCurrency: 'EUR',
+        exchangeRateToBase: 0.011,
+        amountInBase: 92.4,
+        paidById: 'A',
+        splits: [{ memberId: 'A', amount: 8400 }],
+        linkedStopId: 'stop-1',
+      }),
+      makeExpense({
+        id: 'e4',
+        amount: 50,
+        currency: 'EUR',
+        paidById: 'A',
+        splits: [{ memberId: 'A', amount: 50 }],
+        linkedStopId: 'stop-other',
+      }),
+    ];
+
+    const totalEur = calculateStopExpensesTotal(expenses, 'stop-1', 'EUR');
+    expect(totalEur).toBe(fromMinorUnits(10000 + 9200 + 9240, 'EUR'));
+    expect(totalEur).toBe(284.4);
+  });
+
+  it('validates zero-sum conservation across all preloaded mock trips', () => {
+    for (const trip of INITIAL_TRIPS) {
+      const tripExps = INITIAL_EXPENSES.filter((e) => e.tripId === trip.id);
+      const tripSets = INITIAL_SETTLEMENTS.filter((s) => s.tripId === trip.id);
+      const balances = calculateMemberBalances(
+        trip.memberIds,
+        tripExps,
+        tripSets,
+        trip.baseCurrency
+      );
+      const sumMinor = balances.reduce(
+        (acc, b) => acc + toMinorUnits(b.netBalance, trip.baseCurrency),
+        0
+      );
+      expect(sumMinor).toBe(0);
+
+      if (trip.id === 'trip-banff') {
+        expect(simplifyDebts(balances, trip.baseCurrency)).toEqual([]);
+      }
+    }
+  });
+});

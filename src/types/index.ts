@@ -1,0 +1,184 @@
+export type CurrencyCode =
+  | 'USD'
+  | 'EUR'
+  | 'JPY'
+  | 'CAD'
+  | 'GBP'
+  | 'INR'
+  | 'AUD'
+  | 'CHF'
+  | 'SGD'
+  | 'THB';
+
+export type SettlementStatus = 'pending' | 'confirmed';
+
+export type TripStatus = 'active' | 'upcoming' | 'planning' | 'settled' | 'archived';
+
+export type TravelMode = 'flight' | 'train' | 'ferry' | 'drive' | 'walk' | 'transit';
+
+export type StopCategory = 'stay' | 'food' | 'sightseeing' | 'transit' | 'activity';
+
+export type ExpenseCategory =
+  | 'Accommodation'
+  | 'Food & Dining'
+  | 'Transport'
+  | 'Activities'
+  | 'Groceries'
+  | 'Other';
+
+export type SplitType = 'equal' | 'exact' | 'percentage' | 'shares';
+
+export interface Member {
+  id: string;
+  name: string;
+  shortName: string;
+  email: string;
+  avatarColor: string;
+  avatarText: string;
+  role: 'Organizer' | 'Editor' | 'Member';
+}
+
+export interface TransitSegment {
+  mode: TravelMode;
+  durationLabel: string;
+  distanceLabel: string;
+  notes?: string;
+}
+
+export interface ItineraryStop {
+  id: string;
+  dayIndex: number; // 0-based
+  order: number;
+  title: string;
+  category: StopCategory;
+  address: string;
+  arrivalTime: string;
+  departureTime: string;
+  notes?: string;
+  confirmationCode?: string;
+  /** Normalized 0-100 coordinates for the trip vector map */
+  mapX: number;
+  mapY: number;
+  transitToNext?: TransitSegment;
+}
+
+export interface TravelLogistics {
+  id: string;
+  type: 'flight' | 'train' | 'ferry' | 'hotel' | 'rental' | 'other';
+  direction: 'arrival' | 'departure' | 'stay' | 'transfer';
+  title: string;
+  provider: string;
+  code: string;
+  confirmationNumber: string;
+  startDateTime: string;
+  endDateTime: string;
+  origin?: string;
+  destination?: string;
+  terminalOrPlatform?: string;
+  status: 'Confirmed' | 'Pending';
+}
+
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  assignedTo?: string;
+  completed: boolean;
+  group: 'Documents' | 'Packing' | 'Bookings';
+}
+
+export interface Trip {
+  id: string;
+  title: string;
+  subtitle: string;
+  region: string;
+  mapTheme: 'coastal' | 'metro' | 'alpine';
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  status: TripStatus;
+  baseCurrency: CurrencyCode;
+  budget: number;
+  memberIds: string[];
+  accentColor: string;
+  days: {
+    date: string;
+    label: string;
+    summary: string;
+  }[];
+  stops: ItineraryStop[];
+  logistics: TravelLogistics[];
+  checklist: ChecklistItem[];
+}
+
+export interface ExpenseSplit {
+  memberId: string;
+  /** Share value in original currency */
+  amount: number;
+  /** Raw input used for percentage or shares mode */
+  rawValue?: number;
+}
+
+export interface Expense {
+  id: string;
+  tripId: string;
+  title: string;
+  amount: number; // in original currency
+  currency: CurrencyCode;
+  baseCurrency?: CurrencyCode; // trip base currency at time of entry
+  exchangeRateToBase?: number; // snapshot: 1 unit of `currency` = rate units of `baseCurrency`
+  amountInBase: number; // normalized to trip base currency (or USD for global view)
+  date: string; // YYYY-MM-DD
+  category: ExpenseCategory;
+  paidById: string;
+  splitType: SplitType;
+  splits: ExpenseSplit[];
+  linkedStopId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface Settlement {
+  id: string;
+  tripId: string;
+  fromMemberId: string;
+  toMemberId: string;
+  amount: number; // in settlement currency
+  currency: CurrencyCode;
+  baseCurrency?: CurrencyCode;
+  exchangeRateToBase?: number;
+  amountInBase?: number;
+  method: 'Bank Transfer' | 'Venmo' | 'Wise' | 'Cash' | 'Card';
+  date: string;
+  status?: SettlementStatus;
+  confirmedAt?: string;
+  confirmedById?: string;
+  note?: string;
+}
+
+export interface ActivityItem {
+  id: string;
+  tripId: string;
+  actorId: string;
+  type: 'expense' | 'itinerary' | 'settlement' | 'member';
+  message: string;
+  timestamp: string;
+  amount?: number;
+  currency?: CurrencyCode;
+}
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  description: string;
+  timeAgo: string;
+  read: boolean;
+  tripId?: string;
+}
+
+export interface ToastMessage {
+  id: string;
+  type: 'success' | 'info' | 'warning' | 'error';
+  title: string;
+  description?: string;
+  undoLabel?: string;
+  onUndo?: () => void;
+}
