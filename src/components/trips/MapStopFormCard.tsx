@@ -87,6 +87,14 @@ export const MapStopFormCard: React.FC<MapStopFormCardProps> = ({
   const addressEditedRef = useRef(false);
   const lastCoordsKeyRef = useRef<string>('');
   const lastEditingIdRef = useRef<string | null>(null);
+  const savingRef = useRef(false);
+  const formRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (selectedCoords || editingStop) {
+      formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [selectedCoords?.lat, selectedCoords?.lng, editingStop?.id]);
 
   useEffect(() => {
     if (editingStop) {
@@ -177,7 +185,7 @@ export const MapStopFormCard: React.FC<MapStopFormCardProps> = ({
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (savingRef.current || saving) return;
 
     const cleanTitle = title.trim();
     if (!cleanTitle) {
@@ -224,6 +232,7 @@ export const MapStopFormCard: React.FC<MapStopFormCardProps> = ({
     const cleanNotes = noteParts.filter(Boolean).join('\n') || undefined;
 
     setError('');
+    savingRef.current = true;
     setSaving(true);
     try {
       await onSave(
@@ -245,6 +254,7 @@ export const MapStopFormCard: React.FC<MapStopFormCardProps> = ({
         editingStop?.id
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -259,6 +269,7 @@ export const MapStopFormCard: React.FC<MapStopFormCardProps> = ({
 
   return (
     <div
+      ref={formRef}
       data-testid="map-stop-form-card"
       className="bg-white rounded-xl border border-[#EA580C]/30 shadow-md p-4 space-y-3"
     >
@@ -399,7 +410,7 @@ export const MapStopFormCard: React.FC<MapStopFormCardProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-2 gap-2.5">
         <div>
           <label
             htmlFor="map-stop-arr"

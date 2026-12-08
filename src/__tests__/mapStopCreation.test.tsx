@@ -237,11 +237,17 @@ describe('Map-based itinerary stop creation', () => {
 
     fireEvent.click(within(formCard).getByRole('button', { name: /^Save Stop$/i }));
 
-    expect(screen.getAllByTestId('stop-map-pin')).toHaveLength(1);
+    await waitFor(() => {
+      expect(screen.getAllByTestId('stop-map-pin')).toHaveLength(1);
+    });
     expect(screen.getAllByText('Hawa Mahal').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByTestId('draft-map-pin')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Add Stop on Map/i })
+    ).toBeInTheDocument();
 
-    // Click second stop where Nominatim returns HTTP 503 -> preserves coordinates cleanly
+    // Reactivate selection mode and click second stop where Nominatim returns HTTP 503 -> preserves coordinates cleanly
+    fireEvent.click(screen.getByRole('button', { name: /Add Stop on Map/i }));
     clickMapAt(26.449895, 74.639916);
     const formCard2 = screen.getByTestId('map-stop-form-card');
     await waitFor(
@@ -263,11 +269,17 @@ describe('Map-based itinerary stop creation', () => {
     });
     fireEvent.click(within(formCard2).getByRole('button', { name: /^Save Stop$/i }));
 
-    // Route markers and connecting polyline leg update immediately
-    expect(screen.getAllByTestId('stop-map-pin')).toHaveLength(2);
+    // Route markers and connecting polyline leg update immediately and selection mode exits
+    await waitFor(() => {
+      expect(screen.getAllByTestId('stop-map-pin')).toHaveLength(2);
+    });
     expect(screen.getAllByTestId('mock-polyline').length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByRole('button', { name: /Add Stop on Map/i })
+    ).toBeInTheDocument();
 
-    // Cancel unsaved draft selection discards draft pin and exits selection mode
+    // Re-enter selection mode, then cancel unsaved draft selection discards draft pin and exits selection mode
+    fireEvent.click(screen.getByRole('button', { name: /Add Stop on Map/i }));
     clickMapAt(26.5726, 74.8419);
     expect(screen.getByTestId('draft-map-pin')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Done Picking$/i }));
@@ -287,7 +299,11 @@ describe('Map-based itinerary stop creation', () => {
     fireEvent.click(
       within(editFormCard).getByRole('button', { name: /Save Stop Changes/i })
     );
-    expect(screen.getAllByText('Hawa Mahal Sunrise').length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => {
+      expect(
+        screen.getAllByText('Hawa Mahal Sunrise').length
+      ).toBeGreaterThanOrEqual(1);
+    });
 
     // Also add 1 manual stop and verify zero duplication (total 3 stops)
     fireEvent.click(screen.getAllByRole('button', { name: /\+ Stop/i })[0]);

@@ -343,12 +343,12 @@ interface AppContextValue extends AppState {
   addItineraryStop: (
     tripId: string,
     stop: Omit<ItineraryStop, 'id' | 'order'>
-  ) => void;
+  ) => Promise<ItineraryStop | null>;
   updateItineraryStop: (
     tripId: string,
     stopId: string,
     updates: Partial<Omit<ItineraryStop, 'id'>>
-  ) => void;
+  ) => Promise<boolean>;
   deleteItineraryStop: (tripId: string, stopId: string) => void;
   moveItineraryStop: (
     tripId: string,
@@ -2141,7 +2141,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     return stops.map((s) => updatedById.get(s.id) ?? s);
   };
 
-  const addItineraryStop: AppContextValue['addItineraryStop'] = (
+  const addItineraryStop: AppContextValue['addItineraryStop'] = async (
     tripId,
     stop
   ) => {
@@ -2153,40 +2153,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       order: dayStops.length,
     };
 
-    if (isCloudMode && authUserId) {
-      void insertStopInDb(tripId, newStopDraft)
-        .then(async (saved) => {
-          const nextStops = recalculateStopEstimates([
-            ...(trip?.stops ?? []),
-            saved,
-          ]);
-          setTrips((prev) =>
-            prev.map((t) => (t.id === tripId ? { ...t, stops: nextStops } : t))
-          );
-          refreshDriveLegsAsync(tripId, nextStops);
+    if (isCloudMode) {
+      if (!authUserId) {
+        pushToast({
+          type: 'error',
+          title: 'Sign in required',
+          description: 'Please sign in to save itinerary stops.',
+        });
+        return null;
+      }
+      try {
+        const saved = await insertStopInDb(tripId, newStopDraft);
+        const nextStopsSnapshot = recalculateStopEstimates([
+          ...(trip?.stops ?? []),
+          saved,
+        ]);
+        setTrips((prev) =>
+          prev.map((t) => {
+            if (t.id !== tripId) return t;
+            if (t.stops.some((s) => s.id === saved.id)) return t;
+            return {
+              ...t,
+              stops: recalculateStopEstimates([...t.stops, saved]),
+            };
+          })
+        );
+        if (nextStopsSnapshot.length > 0) {
+          refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+        }
+        try {
           await logActivityInDb(
             tripId,
             authUserId,
             'itinerary',
             `added "${stop.title}" to Day ${stop.dayIndex + 1}`
           );
-          pushToast({
-            type: 'success',
-            title: 'Stop added to itinerary',
-            description: stop.title,
-          });
-        })
-        .catch((err) => {
-          pushToast({
-            type: 'error',
-            title: 'Could not add stop',
-            description: err instanceof Error ? err.message : 'Error.',
-          });
+        } catch {
+          // Activity logging is non-fatal once the stop is persisted
+        }
+        pushToast({
+          type: 'success',
+          title: 'Stop added to itinerary',
+          description: stop.title,
         });
-      return;
+        return saved;
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Could not add stop',
+          description: err instanceof Error ? err.message : 'Error.',
+        });
+        return null;
+      }
     }
 
-    if (!trip) return;
+    if (!trip) return null;
     const existingDayStops = trip.stops.filter(
       (s) => s.dayIndex === stop.dayIndex
     );
@@ -2221,16 +2242,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       title: 'Stop added to itinerary',
       description: stop.title,
     });
+    return newStop;
   };
 
-  const updateItineraryStop: AppContextValue['updateItineraryStop'] = (
+  const updateItineraryStop: AppContextValue['updateItineraryStop'] = async (
     tripId,
     stopId,
     updates
   ) => {
     const trip = trips.find((t) => t.id === tripId);
     const current = trip?.stops.find((s) => s.id === stopId);
-    if (!trip || !current) return;
+    if (!trip || !current) return false;
 
     const targetDay = updates.dayIndex ?? current.dayIndex;
     const dayChanged = targetDay !== current.dayIndex;
@@ -2280,31 +2302,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     if (isCloudMode) {
-      void Promise.all(changedStops.map((st) => updateStopInDb(st.id, st)))
-        .then(() => {
-          setTrips((prev) =>
-            prev.map((t) =>
-              t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
-            )
-          );
-          if (nextStopsSnapshot.length > 0) {
-            refreshDriveLegsAsync(tripId, nextStopsSnapshot);
-          }
-          pushToast({
-            type: 'success',
-            title: 'Itinerary stop updated',
-            description: updates.title ?? current.title,
-          });
-        })
-        .catch((err) => {
-          pushToast({
-            type: 'error',
-            title: 'Could not update stop',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
-          });
+      if (!authUserId) {
+        pushToast({
+          type: 'error',
+          title: 'Sign in required',
+          description: 'Please sign in to update itinerary stops.',
         });
-      return;
+        return false;
+      }
+      try {
+        await Promise.all(changedStops.map((st) => updateStopInDb(st.id, st)));
+        setTrips((prev) =>
+          prev.map((t) =>
+            t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+          )
+        );
+        if (nextStopsSnapshot.length > 0) {
+          refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+        }
+        pushToast({
+          type: 'success',
+          title: 'Itinerary stop updated',
+          description: updates.title ?? current.title,
+        });
+        return true;
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Could not update stop',
+          description:
+            err instanceof Error ? err.message : 'Permission denied.',
+        });
+        return false;
+      }
     }
 
     setTrips((prev) =>
@@ -2322,6 +2352,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       title: 'Itinerary stop updated',
       description: updates.title,
     });
+    return true;
   };
 
   const moveStopToDay = (

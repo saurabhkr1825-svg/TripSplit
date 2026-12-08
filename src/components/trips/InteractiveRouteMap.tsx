@@ -96,12 +96,33 @@ const MapClickHandler: React.FC<{
   selectionMode: boolean;
   onMapClick?: (lat: number, lng: number) => void;
 }> = ({ selectionMode, onMapClick }) => {
-  useMapEvents({
-    click(e) {
-      if (!selectionMode || !onMapClick) return;
-      onMapClick(e.latlng.lat, e.latlng.lng);
-    },
-  });
+  const selectionModeRef = useRef(selectionMode);
+  const onMapClickRef = useRef(onMapClick);
+  const mountedRef = useRef(true);
+
+  selectionModeRef.current = selectionMode;
+  onMapClickRef.current = onMapClick;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handlers = useMemo(
+    () => ({
+      click(e: L.LeafletMouseEvent) {
+        if (!mountedRef.current || !selectionModeRef.current || !onMapClickRef.current) {
+          return;
+        }
+        onMapClickRef.current(e.latlng.lat, e.latlng.lng);
+      },
+    }),
+    []
+  );
+
+  useMapEvents(handlers);
   return null;
 };
 
@@ -423,6 +444,21 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         </div>
       </div>
 
+      {/* Selection Mode Instruction Bar (outside map canvas so zoom & legend remain clear) */}
+      {selectionMode && (
+        <div
+          data-testid="map-selection-banner"
+          className="px-4 py-2 border-b border-[#BFDBFE] bg-[#EFF6FF] text-[#1E3A8A] text-xs font-medium flex items-center gap-2"
+        >
+          <Crosshair className="h-3.5 w-3.5 text-[#F0523A] shrink-0" />
+          <span>
+            {draftPin
+              ? 'Pin placed — configure stop below or click elsewhere on the map to move pin.'
+              : 'Click anywhere on the map to select a location.'}
+          </span>
+        </div>
+      )}
+
       {/* Real Geographical Map Canvas */}
       <div
         className={`relative flex-1 bg-[#EFF4F9] overflow-hidden ${
@@ -451,10 +487,12 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
             expanded={expanded}
           />
 
-          <MapClickHandler
-            selectionMode={selectionMode}
-            onMapClick={onMapClick}
-          />
+          {selectionMode && (
+            <MapClickHandler
+              selectionMode={selectionMode}
+              onMapClick={onMapClick}
+            />
+          )}
 
           {/* Consecutive Route Lines */}
           {pinnedStops.map((stop, idx) => {
@@ -530,21 +568,9 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
           )}
         </MapContainer>
 
-        {/* Selection Mode Instruction Pill */}
-        {selectionMode && (
-          <div className="absolute top-3 left-3 z-[401] bg-[#0F172A]/90 text-white rounded-lg px-3 py-1.5 text-[11px] font-medium shadow-sm flex items-center gap-2 pointer-events-none">
-            <Crosshair className="h-3.5 w-3.5 text-[#F0523A] shrink-0" />
-            <span>
-              {draftPin
-                ? 'Pin placed — configure stop below or click elsewhere to move pin'
-                : 'Click anywhere on the map to drop a stop pin'}
-            </span>
-          </div>
-        )}
-
         {/* Tile Offline Notice */}
         {tileError && (
-          <div className="absolute top-12 left-3 right-3 z-[400] bg-white/95 border border-[#FDE68A] rounded-lg px-3 py-1.5 flex items-center gap-2 text-[11px] text-[#92400E] shadow-xs">
+          <div className="absolute top-3 left-14 right-3 z-[400] bg-white/95 border border-[#FDE68A] rounded-lg px-3 py-1.5 flex items-center gap-2 text-[11px] text-[#92400E] shadow-xs pointer-events-none">
             <AlertTriangle className="h-3.5 w-3.5 text-[#D97706] shrink-0" />
             <span>
               Map tiles temporarily unavailable — itinerary pins &amp; route estimates remain active.
@@ -589,7 +615,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         )}
 
         {/* Floating Active Stop Preview Card */}
-        {activeVisibleStop && (
+        {!selectionMode && activeVisibleStop && (
           <div className="absolute bottom-3 left-3 right-3 sm:right-auto sm:w-80 z-[400] bg-white/95 rounded-xl border border-[#E2E8F0] p-3 shadow-[0_8px_24px_rgba(15,23,42,0.12)] animate-fade-in">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">

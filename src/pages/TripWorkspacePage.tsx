@@ -525,7 +525,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
           </div>
 
           <div
-            className={`lg:col-span-5 lg:sticky lg:top-22 space-y-4 ${
+            className={`lg:col-span-5 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:pr-1 space-y-4 ${
               mobileViewMode === 'timeline' ? 'hidden lg:block' : 'block'
             }`}
           >
@@ -536,7 +536,9 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
               onSelectStop={setActiveStopId}
               selectionMode={mapSelectionMode}
               draftPin={draftPin}
+              compactHeight={Boolean((mapSelectionMode && draftPin) || mapEditingStop)}
               onMapClick={(lat, lng) => {
+                if (!mapSelectionMode) return;
                 if (
                   reverseLoading &&
                   draftPin &&
@@ -614,20 +616,33 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                   typeof selectedDayIndex === 'number' ? selectedDayIndex : 0
                 }
                 editingStop={mapEditingStop}
-                onSave={(payload, editingId) => {
+                onSave={async (payload, editingId) => {
                   if (editingId) {
-                    updateItineraryStop(trip.id, editingId, payload);
+                    const updated = await updateItineraryStop(
+                      trip.id,
+                      editingId,
+                      payload
+                    );
+                    if (!updated) return;
                     setMapEditingStop(null);
                     setActiveStopId(editingId);
                     return;
                   }
-                  addItineraryStop(trip.id, payload);
+                  const saved = await addItineraryStop(trip.id, payload);
+                  if (!saved) return;
+                  reverseAbortRef.current?.abort();
                   setDraftPin(null);
+                  setReverseLoading(false);
                   setReverseError(null);
                   setReversePlace({});
+                  setMapSelectionMode(false);
+                  setActiveStopId(saved.id);
                 }}
                 onCancel={() => {
                   reverseAbortRef.current?.abort();
+                  if (!mapEditingStop) {
+                    setMapSelectionMode(false);
+                  }
                   setDraftPin(null);
                   setMapEditingStop(null);
                   setReverseLoading(false);
