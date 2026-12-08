@@ -233,3 +233,30 @@ export function setSupabaseConfigOverrideForTesting(
   configOverrideForTesting = override;
   client = null;
 }
+
+/**
+ * Normalizes Supabase / PostgreSQL / network error messages into clear user-facing copy.
+ */
+export function formatUserFriendlySupabaseError(
+  err: unknown,
+  fallback = 'Something went wrong. Please try again.'
+): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+
+  if (lower.includes('jwt expired') || lower.includes('invalid jwt') || lower.includes('refresh_token')) {
+    return 'Your session has expired. Please sign in again and retry.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return 'Network connection error. Please check your internet connection and try again.';
+  }
+  if (lower.includes('row-level security') || lower.includes('permission denied')) {
+    return 'You do not have permission to perform this action.';
+  }
+  if (lower.includes('duplicate key value')) {
+    return 'A matching record already exists.';
+  }
+  return trimmed;
+}

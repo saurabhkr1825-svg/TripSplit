@@ -8,6 +8,9 @@ interface EmptyStateProps {
   description: string;
   actionLabel?: string;
   onAction?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
+  children?: React.ReactNode;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
@@ -16,21 +19,39 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   description,
   actionLabel,
   onAction,
+  secondaryActionLabel,
+  onSecondaryAction,
+  children,
 }) => {
   return (
-    <div className="flex flex-col items-center justify-center text-center py-12 px-6 rounded-2xl border border-dashed border-[#CBD5E1] bg-white">
+    <div className="flex flex-col items-center justify-center text-center py-10 px-6 rounded-2xl border border-dashed border-[#CBD5E1] bg-white">
       <div className="h-12 w-12 rounded-xl bg-[#F1F5F9] text-[#475569] flex items-center justify-center mb-3">
         {icon}
       </div>
       <h3 className="text-base font-semibold text-[#0F172A]">{title}</h3>
-      <p className="text-sm text-[#64748B] max-w-sm mt-1 mb-5 leading-relaxed">
+      <p className="text-sm text-[#475569] max-w-md mt-1 mb-5 leading-relaxed">
         {description}
       </p>
-      {actionLabel && onAction && (
-        <Button variant="primary" size="sm" onClick={onAction}>
-          {actionLabel}
-        </Button>
+      {((actionLabel && onAction) ||
+        (secondaryActionLabel && onSecondaryAction)) && (
+        <div className="flex items-center justify-center gap-2.5 flex-wrap">
+          {actionLabel && onAction && (
+            <Button variant="primary" size="sm" onClick={onAction}>
+              {actionLabel}
+            </Button>
+          )}
+          {secondaryActionLabel && onSecondaryAction && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onSecondaryAction}
+            >
+              {secondaryActionLabel}
+            </Button>
+          )}
+        </div>
       )}
+      {children && <div className="w-full mt-6">{children}</div>}
     </div>
   );
 };

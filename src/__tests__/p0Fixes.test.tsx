@@ -4,6 +4,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Modal } from '../components/ui/Modal';
+import { EmptyState } from '../components/ui/EmptyState';
 import { Trip } from '../types';
 
 const mockInvalidateSize = vi.fn();
@@ -253,5 +254,175 @@ describe('P0-1 & P0-2 UI fixes regression suite', () => {
 
     unmount();
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores trigger focus when Modal closes and renders primary/secondary actions in EmptyState', () => {
+    const primaryFn = vi.fn();
+    const secondaryFn = vi.fn();
+
+    const ModalFocusHarness: React.FC = () => {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            Launch Dialog
+          </button>
+          <Modal open={open} onClose={() => setOpen(false)} title="Focus Check">
+            <button type="button" onClick={() => setOpen(false)}>
+              Confirm Inside
+            </button>
+          </Modal>
+          <EmptyState
+            icon={<span>Icon</span>}
+            title="Start a Trip"
+            description="Create a workspace or enter an invite code."
+            actionLabel="Create Trip"
+            onAction={primaryFn}
+            secondaryActionLabel="Join via Code"
+            onSecondaryAction={secondaryFn}
+          />
+        </div>
+      );
+    };
+
+    render(<ModalFocusHarness />);
+    const trigger = screen.getByRole('button', { name: 'Launch Dialog' });
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Trip' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Join via Code' }));
+    expect(primaryFn).toHaveBeenCalledTimes(1);
+    expect(secondaryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains input focus across parent re-renders and onClose changes while invoking the latest onClose on Escape', () => {
+    const firstOnClose = vi.fn();
+    const secondOnClose = vi.fn();
+    let useLatestClose = false;
+
+    const ModalInputHarness: React.FC = () => {
+      const [open, setOpen] = React.useState(false);
+      const [value, setValue] = React.useState('');
+      const [, setRenderCount] = React.useState(0);
+
+      // Fresh inline function reference on every render
+      const handleClose = () => {
+        if (useLatestClose) {
+          secondOnClose();
+        } else {
+          firstOnClose();
+        }
+        setOpen(false);
+      };
+
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open Input Modal
+          </button>
+          <button type="button" onClick={() => setRenderCount((n) => n + 1)}>
+            Trigger Parent Rerender
+          </button>
+          <Modal open={open} onClose={handleClose} title="Input Focus Modal">
+            <label htmlFor="modal-name-input">Stop Name</label>
+            <input
+              id="modal-name-input"
+              type="text"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </Modal>
+        </div>
+      );
+    };
+
+    render(<ModalInputHarness />);
+    const trigger = screen.getByRole('button', { name: 'Open Input Modal' });
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    // 1. Opening a modal moves focus into it
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // 2. Typing into an input retains focus after controlled state / parent re-renders
+    const input = screen.getByLabelText('Stop Name') as HTMLInputElement;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.change(input, { target: { value: 'Z' } });
+    expect(input.value).toBe('Z');
+    expect(document.activeElement).toBe(input);
+
+    // 3. Changing onClose callback reference via parent re-render does not steal focus
+    useLatestClose = true;
+    fireEvent.change(input, { target: { value: 'Zurich' } });
+    expect(input.value).toBe('Zurich');
+    expect(document.activeElement).toBe(input);
+
+    // 4. Escape invokes the latest onClose callback and closes the dialog
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(firstOnClose).not.toHaveBeenCalled();
+    expect(secondOnClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // 5. Closing the modal restores focus to the trigger
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('does not repeatedly call focus on Modal panel when onClose prop identity changes across re-renders', () => {
+    const firstOnClose = vi.fn();
+    const secondOnClose = vi.fn();
+
+    const trigger = document.createElement('button');
+    trigger.textContent = 'External Trigger';
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const { rerender, unmount } = render(
+      <Modal open={true} onClose={firstOnClose} title="Stable Focus Panel">
+        <input aria-label="Edited field" defaultValue="hello" />
+      </Modal>
+    );
+
+    const input = screen.getByLabelText('Edited field');
+    const panel = screen.getByRole('dialog').firstElementChild as HTMLElement;
+    const panelFocusSpy = vi.spyOn(panel, 'focus');
+
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    rerender(
+      <Modal open={true} onClose={secondOnClose} title="Stable Focus Panel">
+        <input aria-label="Edited field" defaultValue="hello" />
+      </Modal>
+    );
+
+    expect(panelFocusSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(firstOnClose).not.toHaveBeenCalled();
+    expect(secondOnClose).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Modal open={false} onClose={secondOnClose} title="Stable Focus Panel">
+        <input aria-label="Edited field" defaultValue="hello" />
+      </Modal>
+    );
+    expect(document.activeElement).toBe(trigger);
+
+    unmount();
+    trigger.remove();
   });
 });

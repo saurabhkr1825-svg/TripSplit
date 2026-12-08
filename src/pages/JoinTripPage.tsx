@@ -125,7 +125,7 @@ export const JoinTripPage: React.FC = () => {
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
-                <KeyRound className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+                <KeyRound className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="invite-code"
                   type="text"

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MapPin, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ItineraryStop, StopCategory, TravelMode, Trip } from '../../types';
@@ -29,7 +29,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   editingStop = null,
   onSaveStop,
 }) => {
-  const { addItineraryStop, updateItineraryStop } = useApp();
+  const { addItineraryStop, updateItineraryStop, isCloudMode } = useApp();
   const isEditing = Boolean(editingStop);
 
   const [title, setTitle] = useState('');
@@ -45,6 +45,8 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   const [notes, setNotes] = useState('');
   const [nextMode, setNextMode] = useState<TravelMode>('walk');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // Synchronize defaultDayIndex and editingStop fields whenever modal opens
   useEffect(() => {
@@ -88,6 +90,8 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       setNextMode('walk');
     }
     setError('');
+    setSubmitting(false);
+    submittingRef.current = false;
   }, [open, defaultDayIndex, editingStop, trip.days.length]);
 
   const handleArrivalChange = (val: string) => {
@@ -121,9 +125,10 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
     setError('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (submittingRef.current || submitting) return;
     if (!title.trim()) {
       setError('Please enter a stop or destination name.');
       return;
@@ -180,15 +185,39 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       return;
     }
 
-    if (editingStop) {
-      updateItineraryStop(trip.id, editingStop.id, payload);
+    if (!isCloudMode) {
+      if (editingStop) {
+        void updateItineraryStop(trip.id, editingStop.id, payload);
+      } else {
+        void addItineraryStop(trip.id, payload);
+      }
       onClose();
       return;
     }
 
-    addItineraryStop(trip.id, payload);
-
-    onClose();
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    try {
+      if (editingStop) {
+        const ok = await updateItineraryStop(trip.id, editingStop.id, payload);
+        if (ok) {
+          onClose();
+        } else {
+          setError('Unable to update stop. Please try again.');
+        }
+      } else {
+        const saved = await addItineraryStop(trip.id, payload);
+        if (saved) {
+          onClose();
+        } else {
+          setError('Unable to save stop. Please try again.');
+        }
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -468,11 +497,15 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
         )}
 
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary">
-            {isEditing ? 'Save Stop Changes' : 'Add to Itinerary'}
+          <Button type="submit" variant="primary" disabled={submitting}>
+            {submitting
+              ? 'Saving...'
+              : isEditing
+              ? 'Save Stop Changes'
+              : 'Add to Itinerary'}
           </Button>
         </div>
       </form>

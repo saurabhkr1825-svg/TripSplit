@@ -208,7 +208,9 @@ export const BalancesAndSettlements: React.FC<{
                 All squared up!
               </h4>
               <p className="text-xs text-[#64748B] mt-1">
-                Every traveler in {trip.title} is completely settled.
+                {tripExpenses.length === 0
+                  ? `No expenses logged for ${trip.title} yet — record an expense to calculate balances and transfer suggestions.`
+                  : `Every traveler in ${trip.title} is completely settled.`}
               </p>
             </Card>
           ) : (

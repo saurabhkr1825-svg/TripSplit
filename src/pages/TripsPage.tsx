@@ -126,7 +126,7 @@ export const TripsPage: React.FC = () => {
         </div>
 
         <div className="relative w-full sm:w-64">
-          <Search className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
             value={search}
@@ -138,13 +138,28 @@ export const TripsPage: React.FC = () => {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {trips.length === 0 ? (
+        <EmptyState
+          icon={<Compass className="h-5 w-5" />}
+          title="No trips yet"
+          description="Create your first group trip to plan stops on the interactive map and track shared expenses, or enter an invite code to join a friend's trip."
+          actionLabel="Create New Trip"
+          onAction={() => setCreateTripModalOpen(true)}
+          secondaryActionLabel="Join via Invite Code"
+          onSecondaryAction={() => navigate('/join')}
+        />
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={<Compass className="h-5 w-5" />}
           title="No matching trips"
-          description="Try clearing your search filter or start planning a brand-new group trip."
-          actionLabel="Plan New Trip"
-          onAction={() => setCreateTripModalOpen(true)}
+          description="Try clearing your search or status filter, or start planning a brand-new group trip."
+          actionLabel="Clear Filters"
+          onAction={() => {
+            setStatusFilter('all');
+            setSearch('');
+          }}
+          secondaryActionLabel="Plan New Trip"
+          onSecondaryAction={() => setCreateTripModalOpen(true)}
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -205,12 +220,12 @@ export const TripsPage: React.FC = () => {
 
                     <div className="mt-4 space-y-1.5 text-xs text-[#475569]">
                       <div className="flex items-center gap-2 tabular-nums">
-                        <Calendar className="h-3.5 w-3.5 text-[#94A3B8]" />
+                        <Calendar className="h-3.5 w-3.5 text-[#64748B]" />
                         {trip.startDate} → {trip.endDate} ({trip.days.length}{' '}
                         days)
                       </div>
                       <div className="flex items-center gap-2">
-                        <MapPin className="h-3.5 w-3.5 text-[#94A3B8]" />
+                        <MapPin className="h-3.5 w-3.5 text-[#64748B]" />
                         {trip.stops.length} itinerary stops ·{' '}
                         {trip.logistics.length} bookings
                       </div>

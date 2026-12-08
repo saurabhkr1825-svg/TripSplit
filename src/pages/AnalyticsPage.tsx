@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Layers, TrendingUp, Users } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { BarChart3, Calendar, Layers, TrendingUp, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { CurrencyCode } from '../types';
 import {
@@ -12,13 +13,14 @@ import {
 import { calculateMemberBalances, getMemberById } from '../utils/settlements';
 import { Avatar } from '../components/ui/Avatar';
 import { Card } from '../components/ui/Card';
-import { WorkspaceErrorState } from '../components/ui/EmptyState';
+import { EmptyState, WorkspaceErrorState } from '../components/ui/EmptyState';
 import { AnalyticsPageSkeleton } from '../components/ui/Skeleton';
 import { CategoryChart } from '../components/analytics/CategoryChart';
 import { DailyTrendChart } from '../components/analytics/DailyTrendChart';
 import { PaidVsConsumedChart } from '../components/analytics/PaidVsConsumedChart';
 
 export const AnalyticsPage: React.FC = () => {
+  const navigate = useNavigate();
   const {
     trips,
     expenses,
@@ -29,6 +31,8 @@ export const AnalyticsPage: React.FC = () => {
     isSyncing,
     workspaceError,
     refreshWorkspace,
+    setCreateTripModalOpen,
+    openQuickExpense,
   } = useApp();
   const [selectedTripId, setSelectedTripId] = useState<string>('all');
   const [displayCurrency, setDisplayCurrency] =
@@ -144,40 +148,74 @@ export const AnalyticsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <select
-            aria-label="Scope analytics by trip"
-            value={selectedTripId}
-            onChange={(e) => setSelectedTripId(e.target.value)}
-            className="h-9 px-3 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A]"
-          >
-            <option value="all">All Trips Combined</option>
-            {trips.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title} ({t.baseCurrency})
-              </option>
-            ))}
-          </select>
-
-          {selectedTripId === 'all' && (
+        {trips.length > 0 && (
+          <div className="flex items-center gap-2.5 flex-wrap">
             <select
-              aria-label="Normalized display currency"
-              value={displayCurrency}
-              onChange={(e) =>
-                setDisplayCurrency(e.target.value as CurrencyCode)
-              }
+              aria-label="Scope analytics by trip"
+              value={selectedTripId}
+              onChange={(e) => setSelectedTripId(e.target.value)}
               className="h-9 px-3 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A]"
             >
-              {Object.keys(CURRENCY_META).map((c) => (
-                <option key={c} value={c}>
-                  Normalize: {c}
+              <option value="all">All Trips Combined</option>
+              {trips.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title} ({t.baseCurrency})
                 </option>
               ))}
             </select>
-          )}
-        </div>
+
+            {selectedTripId === 'all' && (
+              <select
+                aria-label="Normalized display currency"
+                value={displayCurrency}
+                onChange={(e) =>
+                  setDisplayCurrency(e.target.value as CurrencyCode)
+                }
+                className="h-9 px-3 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A]"
+              >
+                {Object.keys(CURRENCY_META).map((c) => (
+                  <option key={c} value={c}>
+                    Normalize: {c}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
       </div>
 
+      {trips.length === 0 ? (
+        <EmptyState
+          icon={<BarChart3 className="h-5 w-5" />}
+          title="No trip data to analyze yet"
+          description="Create your first trip or join one via invite code, then log expenses to see category charts, daily spending trends, and traveler shares."
+          actionLabel="Create New Trip"
+          onAction={() => setCreateTripModalOpen(true)}
+          secondaryActionLabel="Join via Invite Code"
+          onSecondaryAction={() => navigate('/join')}
+        />
+      ) : scopedExpenses.length === 0 ? (
+        <EmptyState
+          icon={<TrendingUp className="h-5 w-5" />}
+          title="No expenses recorded yet"
+          description={
+            activeTrip
+              ? `Log an expense in "${activeTrip.title}" or switch back to all trips to view spending charts.`
+              : 'Record shared expenses in any trip workspace to populate category, daily velocity, and paid-vs-consumed charts.'
+          }
+          actionLabel="Log Expense"
+          onAction={() =>
+            openQuickExpense({ tripId: activeTrip?.id ?? trips[0]?.id })
+          }
+          secondaryActionLabel={
+            selectedTripId !== 'all' ? 'Show All Trips' : undefined
+          }
+          onSecondaryAction={
+            selectedTripId !== 'all' ? () => setSelectedTripId('all') : undefined
+          }
+        />
+      ) : (
+      <>
       {/* Insight KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card className="p-4">
@@ -312,6 +350,8 @@ export const AnalyticsPage: React.FC = () => {
           </Card>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

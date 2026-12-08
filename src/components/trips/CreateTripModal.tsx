@@ -117,6 +117,8 @@ export const CreateTripModal: React.FC = () => {
   );
   const [inviteAfterCreate, setInviteAfterCreate] = useState(false);
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // Draft itinerary & map-based stop creation state (used when creating a new trip)
   const [showPlanner, setShowPlanner] = useState(false);
@@ -182,6 +184,8 @@ export const CreateTripModal: React.FC = () => {
       setInviteAfterCreate(isCloudMode && members.length <= 1);
     }
     setError('');
+    setSubmitting(false);
+    submittingRef.current = false;
   }, [createTripModalOpen, editingTrip, members, preferredCurrency, isCloudMode]);
 
   useEffect(() => {
@@ -379,8 +383,9 @@ export const CreateTripModal: React.FC = () => {
     });
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || submitting) return;
     if (!title.trim()) {
       setError('Please enter a trip name.');
       return;
@@ -395,7 +400,7 @@ export const CreateTripModal: React.FC = () => {
       : [currentUserId, ...selectedMemberIds];
 
     if (editingTrip) {
-      updateTrip(editingTrip.id, {
+      const updates = {
         title: title.trim(),
         subtitle:
           subtitle.trim() || 'Collaborative itinerary & shared group ledger',
@@ -407,8 +412,26 @@ export const CreateTripModal: React.FC = () => {
         baseCurrency: currency,
         budget: Math.max(100, Number(budget) || 2000),
         memberIds,
-      });
-      closeTripModal();
+      };
+      if (!isCloudMode) {
+        void updateTrip(editingTrip.id, updates);
+        closeTripModal();
+        return;
+      }
+      submittingRef.current = true;
+      setSubmitting(true);
+      setError('');
+      try {
+        const ok = await updateTrip(editingTrip.id, updates);
+        if (ok) {
+          closeTripModal();
+        } else {
+          setError('Unable to update trip details. Only trip admins can save changes.');
+        }
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -442,9 +465,28 @@ export const CreateTripModal: React.FC = () => {
       ],
     };
 
-    addTrip(newTrip, { openInviteModal: inviteAfterCreate });
-    reverseAbortRef.current?.abort();
-    closeTripModal();
+    if (!isCloudMode) {
+      void addTrip(newTrip, { openInviteModal: inviteAfterCreate });
+      reverseAbortRef.current?.abort();
+      closeTripModal();
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    try {
+      const ok = await addTrip(newTrip, { openInviteModal: inviteAfterCreate });
+      if (ok) {
+        reverseAbortRef.current?.abort();
+        closeTripModal();
+      } else {
+        setError('Unable to create trip. Please verify your connection and try again.');
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -901,11 +943,21 @@ export const CreateTripModal: React.FC = () => {
         )}
 
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
-          <Button variant="secondary" onClick={closeTripModal}>
+          <Button
+            variant="secondary"
+            onClick={closeTripModal}
+            disabled={submitting}
+          >
             Cancel
           </Button>
-          <Button type="submit" variant="primary">
-            {isEditing ? 'Save Trip Changes' : 'Create Trip'}
+          <Button type="submit" variant="primary" disabled={submitting}>
+            {submitting
+              ? isEditing
+                ? 'Saving...'
+                : 'Creating...'
+              : isEditing
+              ? 'Save Trip Changes'
+              : 'Create Trip'}
           </Button>
         </div>
       </form>

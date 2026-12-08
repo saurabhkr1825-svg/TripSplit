@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CurrencyCode, Settlement, SettlementStatus } from '../../types';
@@ -35,11 +35,14 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   toMemberId,
   suggestedAmount,
 }) => {
-  const { members, addSettlement } = useApp();
+  const { members, addSettlement, isCloudMode } = useApp();
   const [amountStr, setAmountStr] = useState(String(suggestedAmount));
   const [method, setMethod] = useState<Settlement['method']>('Wise');
   const [status, setStatus] = useState<SettlementStatus>('confirmed');
   const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -47,6 +50,9 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       setMethod('Wise');
       setStatus('confirmed');
       setNote('');
+      setError('');
+      setSubmitting(false);
+      submittingRef.current = false;
     }
   }, [open, suggestedAmount]);
 
@@ -54,10 +60,14 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const toMember = getMemberById(members, toMemberId);
   const amount = parseFloat(amountStr) || 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (amount <= 0) return;
-    addSettlement({
+    if (submittingRef.current || submitting) return;
+    if (amount <= 0) {
+      setError('Enter a settlement amount greater than 0.');
+      return;
+    }
+    const payload = {
       tripId,
       fromMemberId,
       toMemberId,
@@ -70,8 +80,28 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       date: new Date().toISOString().slice(0, 10),
       status,
       note: note.trim() || undefined,
-    });
-    onClose();
+    };
+
+    if (!isCloudMode) {
+      void addSettlement(payload);
+      onClose();
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    try {
+      const ok = await addSettlement(payload);
+      if (ok) {
+        onClose();
+      } else {
+        setError('Unable to record settlement. Check permissions and try again.');
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   if (!fromMember || !toMember) return null;
@@ -203,12 +233,22 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
           />
         </div>
 
+        {error && (
+          <p role="alert" className="text-xs font-medium text-[#E11D48]">
+            {error}
+          </p>
+        )}
+
         <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E2E8F0]">
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" disabled={amount <= 0}>
-            Confirm Settlement
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={amount <= 0 || submitting}
+          >
+            {submitting ? 'Recording...' : 'Confirm Settlement'}
           </Button>
         </div>
       </form>

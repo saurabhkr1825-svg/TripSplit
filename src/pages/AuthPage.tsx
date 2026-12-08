@@ -166,7 +166,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
                 Full Name
               </label>
               <div className="relative">
-                <User className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+                <User className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="auth-name"
                   type="text"
@@ -190,7 +190,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
               Email
             </label>
             <div className="relative">
-              <Mail className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Mail className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 id="auth-email"
                 type="email"
@@ -213,7 +213,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
               Password
             </label>
             <div className="relative">
-              <Lock className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Lock className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 id="auth-password"
                 type="password"

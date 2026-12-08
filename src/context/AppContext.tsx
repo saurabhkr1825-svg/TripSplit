@@ -55,6 +55,7 @@ import {
   transitSegmentFromRoute,
 } from '../utils/geo';
 import {
+  formatUserFriendlySupabaseError,
   getSupabaseClient,
   getSupabaseConfigStatus,
   isProductionBuild,
@@ -294,12 +295,12 @@ interface AppContextValue extends AppState {
   addOrUpdateExpense: (
     expense: Omit<Expense, 'id' | 'createdAt'>,
     editingId?: string
-  ) => void;
+  ) => Promise<boolean>;
   deleteExpense: (expenseId: string) => void;
-  addSettlement: (settlement: Omit<Settlement, 'id'>) => void;
+  addSettlement: (settlement: Omit<Settlement, 'id'>) => Promise<boolean>;
   confirmSettlement: (settlementId: string) => void;
   deleteSettlement: (settlementId: string) => void;
-  addTrip: (trip: Trip, opts?: { openInviteModal?: boolean }) => void;
+  addTrip: (trip: Trip, opts?: { openInviteModal?: boolean }) => Promise<boolean>;
   updateTrip: (
     tripId: string,
     updates: Partial<
@@ -318,7 +319,7 @@ interface AppContextValue extends AppState {
         | 'accentColor'
       >
     >
-  ) => void;
+  ) => Promise<boolean>;
   archiveTrip: (tripId: string) => void;
   deleteTrip: (tripId: string) => void;
   loadTripInvites: (tripId: string) => Promise<TripInvite[]>;
@@ -1027,7 +1028,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setQuickExpenseModal({ open: false, editingExpense: null });
   };
 
-  const addOrUpdateExpense: AppContextValue['addOrUpdateExpense'] = (
+  const addOrUpdateExpense: AppContextValue['addOrUpdateExpense'] = async (
     payload,
     editingId
   ) => {
@@ -1053,34 +1054,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       createdBy: payload.createdBy ?? currentUserId,
     };
 
-    if (isCloudMode && authUserId) {
-      closeQuickExpense();
+    if (isCloudMode) {
+      if (!authUserId) {
+        pushToast({
+          type: 'error',
+          title: 'Sign in required',
+          description: 'Please sign in to save expenses.',
+        });
+        return false;
+      }
       if (editingId) {
-        void updateExpenseInDb(editingId, normalizedPayload)
-          .then((saved) => {
-            setExpenses((prev) =>
-              prev.map((e) => (e.id === editingId ? saved : e))
-            );
-            pushToast({
-              type: 'success',
-              title: 'Expense updated',
-              description: `${saved.title} (${formatCurrency(
-                saved.amount,
-                saved.currency
-              )})`,
-            });
-          })
-          .catch((err) => {
-            pushToast({
-              type: 'error',
-              title: 'Failed to update expense',
-              description: err instanceof Error ? err.message : 'Permission denied.',
-            });
+        try {
+          const saved = await updateExpenseInDb(editingId, normalizedPayload);
+          setExpenses((prev) =>
+            prev.map((e) => (e.id === editingId ? saved : e))
+          );
+          pushToast({
+            type: 'success',
+            title: 'Expense updated',
+            description: `${saved.title} (${formatCurrency(
+              saved.amount,
+              saved.currency
+            )})`,
           });
+          return true;
+        } catch (err) {
+          pushToast({
+            type: 'error',
+            title: 'Failed to update expense',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
+          });
+          return false;
+        }
       } else {
-        void createExpenseInDb(normalizedPayload, authUserId)
-          .then(async (saved) => {
-            setExpenses((prev) => [saved, ...prev]);
+        try {
+          const saved = await createExpenseInDb(normalizedPayload, authUserId);
+          setExpenses((prev) =>
+            prev.some((e) => e.id === saved.id) ? prev : [saved, ...prev]
+          );
+          try {
             await logActivityInDb(
               normalizedPayload.tripId,
               normalizedPayload.paidById,
@@ -1089,25 +1104,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               normalizedPayload.amount,
               normalizedPayload.currency
             );
-            void loadCloudWorkspace(authUserId);
-            pushToast({
-              type: 'success',
-              title: 'Expense added',
-              description: `${saved.title} · ${formatCurrency(
-                saved.amount,
-                saved.currency
-              )}`,
-            });
-          })
-          .catch((err) => {
-            pushToast({
-              type: 'error',
-              title: 'Failed to save expense',
-              description: err instanceof Error ? err.message : 'Error saving expense.',
-            });
+          } catch {
+            // Non-fatal once expense is persisted
+          }
+          void loadCloudWorkspace(authUserId);
+          pushToast({
+            type: 'success',
+            title: 'Expense added',
+            description: `${saved.title} · ${formatCurrency(
+              saved.amount,
+              saved.currency
+            )}`,
           });
+          return true;
+        } catch (err) {
+          pushToast({
+            type: 'error',
+            title: 'Failed to save expense',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Error saving expense.'
+            ),
+          });
+          return false;
+        }
       }
-      return;
     }
 
     if (editingId) {
@@ -1153,7 +1174,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         )}`,
       });
     }
-    closeQuickExpense();
+    return true;
   };
 
   const deleteExpense = (expenseId: string) => {
@@ -1192,7 +1213,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
-  const addSettlement: AppContextValue['addSettlement'] = (payload) => {
+  const addSettlement: AppContextValue['addSettlement'] = async (payload) => {
     const trip = trips.find((t) => t.id === payload.tripId);
     const resolvedBaseCurrency =
       payload.baseCurrency ?? trip?.baseCurrency ?? payload.currency;
@@ -1222,11 +1243,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       createdBy: payload.createdBy ?? currentUserId,
     };
 
-    if (isCloudMode && authUserId) {
+    if (isCloudMode) {
+      if (!authUserId) {
+        pushToast({
+          type: 'error',
+          title: 'Sign in required',
+          description: 'Please sign in to record settlements.',
+        });
+        return false;
+      }
       const toMember = members.find((m) => m.id === payload.toMemberId);
-      void createSettlementInDb(normalized, authUserId)
-        .then(async (saved) => {
-          setSettlements((prev) => [saved, ...prev]);
+      try {
+        const saved = await createSettlementInDb(normalized, authUserId);
+        setSettlements((prev) =>
+          prev.some((s) => s.id === saved.id) ? prev : [saved, ...prev]
+        );
+        try {
           await logActivityInDb(
             payload.tripId,
             payload.fromMemberId,
@@ -1242,26 +1274,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             payload.amount,
             payload.currency
           );
-          void loadCloudWorkspace(authUserId);
-          pushToast({
-            type: status === 'pending' ? 'info' : 'success',
-            title:
-              status === 'pending'
-                ? 'Pending settlement recorded'
-                : 'Settlement confirmed',
-            description: `${formatCurrency(payload.amount, payload.currency)} via ${
-              payload.method
-            }`,
-          });
-        })
-        .catch((err) => {
-          pushToast({
-            type: 'error',
-            title: 'Failed to record settlement',
-            description: err instanceof Error ? err.message : 'Error.',
-          });
+        } catch {
+          // Non-fatal once settlement is persisted
+        }
+        void loadCloudWorkspace(authUserId);
+        pushToast({
+          type: status === 'pending' ? 'info' : 'success',
+          title:
+            status === 'pending'
+              ? 'Pending settlement recorded'
+              : 'Settlement confirmed',
+          description: `${formatCurrency(payload.amount, payload.currency)} via ${
+            payload.method
+          }`,
         });
-      return;
+        return true;
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Failed to record settlement',
+          description: formatUserFriendlySupabaseError(
+            err,
+            'Unable to record settlement.'
+          ),
+        });
+        return false;
+      }
     }
 
     const newSettlement: Settlement = {
@@ -1301,6 +1339,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         payload.method
       }`,
     });
+    return true;
   };
 
   const confirmSettlement = (settlementId: string) => {
@@ -1431,38 +1470,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
-  const addTrip = (trip: Trip, opts?: { openInviteModal?: boolean }) => {
-    if (isCloudMode && authUserId) {
-      void createTripInDb(trip)
-        .then(async (newId) => {
-          for (const st of trip.stops) {
-            await insertStopInDb(newId, st);
-          }
-          for (const lg of trip.logistics) {
-            await insertLogisticsInDb(newId, lg);
-          }
-          for (const chk of trip.checklist) {
-            await insertChecklistInDb(newId, chk);
-          }
-          await loadCloudWorkspace(authUserId);
-          pushToast({
-            type: 'success',
-            title: 'Trip created',
-            description: `${trip.title} is ready for itinerary planning.`,
-          });
-          openTripWorkspace(newId);
-          if (opts?.openInviteModal) {
-            setInviteModalTripId(newId);
-          }
-        })
-        .catch((err) => {
-          pushToast({
-            type: 'error',
-            title: 'Failed to create trip',
-            description: err instanceof Error ? err.message : 'Error creating trip.',
-          });
+  const addTrip: AppContextValue['addTrip'] = async (
+    trip,
+    opts
+  ) => {
+    if (isCloudMode) {
+      if (!authUserId) {
+        pushToast({
+          type: 'error',
+          title: 'Sign in required',
+          description: 'Please sign in to create a trip.',
         });
-      return;
+        return false;
+      }
+      try {
+        const newId = await createTripInDb(trip);
+        for (const st of trip.stops) {
+          await insertStopInDb(newId, st);
+        }
+        for (const lg of trip.logistics) {
+          await insertLogisticsInDb(newId, lg);
+        }
+        for (const chk of trip.checklist) {
+          await insertChecklistInDb(newId, chk);
+        }
+        await loadCloudWorkspace(authUserId);
+        pushToast({
+          type: 'success',
+          title: 'Trip created',
+          description: `${trip.title} is ready for itinerary planning.`,
+        });
+        openTripWorkspace(newId);
+        if (opts?.openInviteModal) {
+          setInviteModalTripId(newId);
+        }
+        return true;
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Failed to create trip',
+          description: formatUserFriendlySupabaseError(
+            err,
+            'Error creating trip.'
+          ),
+        });
+        return false;
+      }
     }
 
     const hydrated = ensureTripMembers({
@@ -1490,11 +1543,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (opts?.openInviteModal) {
       setInviteModalTripId(hydrated.id);
     }
+    return true;
   };
 
-  const updateTrip: AppContextValue['updateTrip'] = (tripId, updates) => {
+  const updateTrip: AppContextValue['updateTrip'] = async (
+    tripId,
+    updates
+  ) => {
     const existing = trips.find((t) => t.id === tripId);
-    if (!existing) return;
+    if (!existing) return false;
 
     const nextStart = updates.startDate ?? existing.startDate;
     const nextEnd = updates.endDate ?? existing.endDate;
@@ -1540,53 +1597,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           )
       : [];
 
-    if (isCloudMode && authUserId) {
-      void updateTripInDb(tripId, {
-        ...updates,
-        baseCurrency: nextBaseCurrency,
-        budget: resolvedBudget,
-        days: nextDays,
-      })
-        .then(async () => {
-          if (baseCurrencyChanged) {
-            await Promise.all([
-              ...rebasedExpenses.map((e) =>
-                updateExpenseBaseSnapshotInDb(e.id, {
-                  baseCurrency: nextBaseCurrency,
-                  exchangeRateToBase: e.exchangeRateToBase ?? 1,
-                  amountInBase: e.amountInBase,
-                })
-              ),
-              ...rebasedSettlements.map((s) =>
-                updateSettlementBaseSnapshotInDb(s.id, {
-                  baseCurrency: nextBaseCurrency,
-                  exchangeRateToBase: s.exchangeRateToBase ?? 1,
-                  amountInBase: s.amountInBase ?? s.amount,
-                })
-              ),
-            ]);
-          }
+    if (isCloudMode) {
+      if (!authUserId) {
+        pushToast({
+          type: 'error',
+          title: 'Sign in required',
+          description: 'Please sign in to update trip settings.',
+        });
+        return false;
+      }
+      try {
+        await updateTripInDb(tripId, {
+          ...updates,
+          baseCurrency: nextBaseCurrency,
+          budget: resolvedBudget,
+          days: nextDays,
+        });
+        if (baseCurrencyChanged) {
+          await Promise.all([
+            ...rebasedExpenses.map((e) =>
+              updateExpenseBaseSnapshotInDb(e.id, {
+                baseCurrency: nextBaseCurrency,
+                exchangeRateToBase: e.exchangeRateToBase ?? 1,
+                amountInBase: e.amountInBase,
+              })
+            ),
+            ...rebasedSettlements.map((s) =>
+              updateSettlementBaseSnapshotInDb(s.id, {
+                baseCurrency: nextBaseCurrency,
+                exchangeRateToBase: s.exchangeRateToBase ?? 1,
+                amountInBase: s.amountInBase ?? s.amount,
+              })
+            ),
+          ]);
+        }
+        try {
           await logActivityInDb(
             tripId,
             authUserId,
             'itinerary',
             `updated trip details for "${updates.title ?? existing.title}"`
           );
-          await loadCloudWorkspace(authUserId);
-          pushToast({
-            type: 'success',
-            title: 'Trip updated',
-            description: `${updates.title ?? existing.title} changes saved.`,
-          });
-        })
-        .catch((err) => {
-          pushToast({
-            type: 'error',
-            title: 'Only trip admins can update trip settings',
-            description: err instanceof Error ? err.message : 'Permission denied.',
-          });
+        } catch {
+          // Non-fatal once trip is updated
+        }
+        await loadCloudWorkspace(authUserId);
+        pushToast({
+          type: 'success',
+          title: 'Trip updated',
+          description: `${updates.title ?? existing.title} changes saved.`,
         });
-      return;
+        return true;
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Only trip admins can update trip settings',
+          description: formatUserFriendlySupabaseError(
+            err,
+            'Permission denied.'
+          ),
+        });
+        return false;
+      }
     }
 
     setTrips((prev) =>
@@ -1631,6 +1703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       title: 'Trip updated',
       description: `${updates.title ?? existing.title} changes saved.`,
     });
+    return true;
   };
 
   const archiveTrip = (tripId: string) => {

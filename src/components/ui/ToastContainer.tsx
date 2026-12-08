@@ -54,7 +54,7 @@ export const ToastContainer: React.FC = () => {
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss notification"
-              className="text-[#94A3B8] hover:text-[#475569] p-0.5 cursor-pointer"
+              className="text-[#64748B] hover:text-[#0F172A] p-0.5 cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

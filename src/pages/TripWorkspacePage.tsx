@@ -197,7 +197,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
         </button>
 
         <Card className="p-5 sm:p-6">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+          <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-5">
             <div className="space-y-2 min-w-0">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <span
@@ -256,7 +256,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0 flex-wrap">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-wrap xl:justify-end">
               {/* Budget meter */}
               <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-4 py-2.5 min-w-[200px]">
                 <div className="flex justify-between text-xs mb-1">

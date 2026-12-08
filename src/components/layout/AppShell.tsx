@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -90,6 +90,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
   } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [mobileMenuOpen]);
+
   const showWorkspaceChrome = isDemoMode || (isAuthenticated && !authLoading);
 
   const selectedTrip = trips.find((t) => t.id === selectedTripId);
@@ -115,7 +124,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
             setActiveNav('dashboard');
             onNavigate?.();
           }}
-          className="cursor-pointer focus-visible:outline-none"
+          aria-label="TripSplit Dashboard"
+          className="cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB]"
         >
           <TripSplitLogo />
         </button>
@@ -155,11 +165,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
               <button
                 key={item.id}
                 type="button"
+                aria-current={isActive || isTripParentActive ? 'page' : undefined}
                 onClick={() => {
                   setActiveNav(item.id);
                   onNavigate?.();
                 }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] ${
                   isActive || isTripParentActive
                     ? 'bg-[#EDF2FF] text-[#3B5BDB] font-semibold'
                     : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
@@ -264,6 +275,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
           className="fixed inset-0 z-50 lg:hidden flex"
           role="dialog"
           aria-modal="true"
+          aria-label="Mobile navigation drawer"
         >
           <div
             className="fixed inset-0 bg-[#0F172A]/40"
@@ -307,7 +319,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
                   >
                     Trips
                   </button>
-                  <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8] hidden sm:inline shrink-0" />
+                  <ChevronRight className="h-3.5 w-3.5 text-[#64748B] hidden sm:inline shrink-0" />
                   <h1 className="font-display font-bold text-base sm:text-lg text-[#0F172A] truncate">
                     {selectedTrip.title}
                   </h1>
@@ -433,8 +445,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
         >
           <button
             type="button"
+            aria-current={activeNav === 'dashboard' ? 'page' : undefined}
             onClick={() => setActiveNav('dashboard')}
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] ${
               activeNav === 'dashboard' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
             }`}
           >
@@ -444,8 +457,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
 
           <button
             type="button"
+            aria-current={activeNav === 'trips' ? 'page' : undefined}
             onClick={() => setActiveNav('trips')}
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] ${
               activeNav === 'trips' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
             }`}
           >
@@ -457,15 +471,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
             type="button"
             onClick={() => openQuickExpense()}
             aria-label="Quick add expense"
-            className="flex items-center justify-center h-11 w-11 -mt-5 rounded-full bg-[#F0523A] text-white shadow-[0_4px_12px_rgba(240,82,58,0.35)] border-2 border-white cursor-pointer"
+            className="flex items-center justify-center h-11 w-11 -mt-5 rounded-full bg-[#F0523A] text-white shadow-[0_4px_12px_rgba(240,82,58,0.35)] border-2 border-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB]"
           >
             <Plus className="h-5 w-5" />
           </button>
 
           <button
             type="button"
+            aria-current={activeNav === 'expenses' ? 'page' : undefined}
             onClick={() => setActiveNav('expenses')}
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] ${
               activeNav === 'expenses' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
             }`}
           >
@@ -475,8 +490,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
 
           <button
             type="button"
+            aria-current={activeNav === 'analytics' ? 'page' : undefined}
             onClick={() => setActiveNav('analytics')}
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] ${
               activeNav === 'analytics' ? 'text-[#3B5BDB]' : 'text-[#64748B]'
             }`}
           >

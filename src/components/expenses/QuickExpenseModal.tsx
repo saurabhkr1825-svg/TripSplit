@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Check } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Compass } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
   CurrencyCode,
@@ -40,6 +40,8 @@ export const QuickExpenseModal: React.FC = () => {
     members,
     currentUserId,
     addOrUpdateExpense,
+    isCloudMode,
+    setCreateTripModalOpen,
   } = useApp();
 
   const editing = quickExpenseModal.editingExpense;
@@ -61,6 +63,8 @@ export const QuickExpenseModal: React.FC = () => {
   const [linkedStopId, setLinkedStopId] = useState<string>('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // Sync defaults when modal opens
   useEffect(() => {
@@ -131,6 +135,8 @@ export const QuickExpenseModal: React.FC = () => {
       setNotes('');
     }
     setError('');
+    setSubmitting(false);
+    submittingRef.current = false;
   }, [quickExpenseModal, editing, trips, members, currentUserId]);
 
   const activeTrip = trips.find((t) => t.id === tripId) ?? trips[0];
@@ -253,8 +259,13 @@ export const QuickExpenseModal: React.FC = () => {
       (splitType === 'exact' && splitSumMinor === amountMinor) ||
       (splitType === 'percentage' && Math.abs(pctSum - 100) <= 0.5));
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || submitting) return;
+    if (!activeTrip) {
+      setError('Create or join a trip before adding an expense.');
+      return;
+    }
     if (!title.trim()) {
       setError('Enter an expense description.');
       return;
@@ -287,27 +298,85 @@ export const QuickExpenseModal: React.FC = () => {
         ? amountNum
         : convertWithRate(amountNum, exchangeRateNum, baseCurrency);
 
-    addOrUpdateExpense(
-      {
-        tripId,
-        title: title.trim(),
-        amount: amountNum,
-        currency,
-        baseCurrency,
-        exchangeRateToBase: exchangeRateNum,
-        amountInBase,
-        date,
-        category,
-        paidById,
-        splitType,
-        splits: computedSplits,
-        isFixedCost,
-        linkedStopId: linkedStopId || undefined,
-        notes: notes.trim() || undefined,
-      },
-      editing?.id
-    );
+    const payload = {
+      tripId,
+      title: title.trim(),
+      amount: amountNum,
+      currency,
+      baseCurrency,
+      exchangeRateToBase: exchangeRateNum,
+      amountInBase,
+      date,
+      category,
+      paidById,
+      splitType,
+      splits: computedSplits,
+      isFixedCost,
+      linkedStopId: linkedStopId || undefined,
+      notes: notes.trim() || undefined,
+    };
+
+    if (!isCloudMode) {
+      void addOrUpdateExpense(payload, editing?.id);
+      closeQuickExpense();
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    try {
+      const ok = await addOrUpdateExpense(payload, editing?.id);
+      if (ok) {
+        closeQuickExpense();
+      } else {
+        setError('Unable to save expense. Check your permissions and try again.');
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
+
+  if (quickExpenseModal.open && trips.length === 0) {
+    return (
+      <Modal
+        open={quickExpenseModal.open}
+        onClose={closeQuickExpense}
+        title="Add Group Expense"
+        subtitle="Create or join a trip first to log shared expenses."
+        maxWidth="sm"
+      >
+        <div className="text-center py-6 space-y-4">
+          <div className="h-12 w-12 rounded-xl bg-[#EDF2FF] text-[#3B5BDB] flex items-center justify-center mx-auto">
+            <Compass className="h-6 w-6" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-[#0F172A]">
+              No trip workspace selected
+            </p>
+            <p className="text-xs text-[#64748B] max-w-xs mx-auto leading-relaxed">
+              Every shared expense belongs to a trip. Create a trip first so TripSplit can track balances and split settlements.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5 pt-2">
+            <Button variant="secondary" onClick={closeQuickExpense}>
+              Close
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                closeQuickExpense();
+                setCreateTripModalOpen(true);
+              }}
+            >
+              Create New Trip
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -739,11 +808,21 @@ export const QuickExpenseModal: React.FC = () => {
         </div>
 
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
-          <Button variant="secondary" onClick={closeQuickExpense}>
+          <Button
+            variant="secondary"
+            onClick={closeQuickExpense}
+            disabled={submitting}
+          >
             Cancel
           </Button>
-          <Button type="submit" variant="coral">
-            {editing ? 'Save Changes' : 'Save Expense'}
+          <Button type="submit" variant="coral" disabled={submitting}>
+            {submitting
+              ? editing
+                ? 'Saving...'
+                : 'Adding...'
+              : editing
+              ? 'Save Changes'
+              : 'Save Expense'}
           </Button>
         </div>
       </form>

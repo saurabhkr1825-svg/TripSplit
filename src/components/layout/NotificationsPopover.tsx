@@ -97,7 +97,7 @@ export const NotificationsPopover: React.FC = () => {
                     <p className="text-xs font-semibold text-[#0F172A] truncate">
                       {n.title}
                     </p>
-                    <span className="text-[11px] text-[#94A3B8] shrink-0">
+                    <span className="text-[11px] text-[#64748B] shrink-0">
                       {n.timeAgo}
                     </span>
                   </div>

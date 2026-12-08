@@ -1,4 +1,4 @@
-import React, { useEffect, useId } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
@@ -27,15 +27,41 @@ export const Modal: React.FC<ModalProps> = ({
   children,
 }) => {
   const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current =
+      typeof document !== 'undefined'
+        ? (document.activeElement as HTMLElement | null)
+        : null;
+
+    if (
+      typeof document !== 'undefined' &&
+      panelRef.current &&
+      !panelRef.current.contains(document.activeElement)
+    ) {
+      panelRef.current.focus({ preventScroll: true });
+    }
+
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      const prev = previousFocusRef.current;
+      if (prev && typeof prev.focus === 'function' && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -50,7 +76,9 @@ export const Modal: React.FC<ModalProps> = ({
       }}
     >
       <div
-        className={`w-full ${WIDTH_CLASSES[maxWidth]} bg-white sm:rounded-2xl rounded-t-2xl border border-[#E2E8F0] shadow-[0_20px_50px_rgba(15,23,42,0.18)] max-h-[92vh] flex flex-col animate-fade-in`}
+        ref={panelRef}
+        tabIndex={-1}
+        className={`w-full ${WIDTH_CLASSES[maxWidth]} bg-white sm:rounded-2xl rounded-t-2xl border border-[#E2E8F0] shadow-[0_20px_50px_rgba(15,23,42,0.18)] max-h-[92vh] flex flex-col animate-fade-in focus:outline-none`}
       >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#E2E8F0]">
           <div>

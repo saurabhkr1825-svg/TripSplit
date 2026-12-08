@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Calendar,
   Compass,
+  Link2,
   MapPin,
   Plus,
   Receipt,
@@ -42,6 +44,7 @@ const STATUS_BADGE: Record<
 };
 
 export const DashboardPage: React.FC = () => {
+  const navigate = useNavigate();
   const {
     trips,
     expenses,
@@ -141,19 +144,29 @@ export const DashboardPage: React.FC = () => {
           <Button
             variant="secondary"
             size="md"
-            onClick={() => setCreateTripModalOpen(true)}
+            onClick={() => navigate('/join')}
           >
-            <Compass className="h-4 w-4 text-[#3B5BDB]" />
-            New Trip
+            <Link2 className="h-4 w-4 text-[#0D9488]" />
+            Join Trip
           </Button>
           <Button
-            variant="coral"
+            variant="primary"
             size="md"
-            onClick={() => openQuickExpense()}
+            onClick={() => setCreateTripModalOpen(true)}
           >
-            <Plus className="h-4 w-4" />
-            Quick Expense
+            <Compass className="h-4 w-4" />
+            New Trip
           </Button>
+          {trips.length > 0 && (
+            <Button
+              variant="coral"
+              size="md"
+              onClick={() => openQuickExpense()}
+            >
+              <Plus className="h-4 w-4" />
+              Quick Expense
+            </Button>
+          )}
         </div>
       </div>
 
@@ -257,10 +270,39 @@ export const DashboardPage: React.FC = () => {
             <EmptyState
               icon={<Compass className="h-6 w-6" />}
               title="No trips yet"
-              description="Create your first collaborative trip to build a day-by-day itinerary and split expenses cleanly with your group."
+              description="Create your first collaborative trip to build a day-by-day itinerary and split expenses cleanly with your group, or join an existing trip with an invite code."
               actionLabel="Create Your First Trip"
               onAction={() => setCreateTripModalOpen(true)}
-            />
+              secondaryActionLabel="Join via Invite Code"
+              onSecondaryAction={() => navigate('/join')}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left pt-4 border-t border-[#F1F5F9]">
+                <div className="rounded-xl bg-[#F8FAFC] p-3 border border-[#E2E8F0]">
+                  <p className="text-[11px] font-bold text-[#3B5BDB] uppercase tracking-wider">
+                    1. Create or Join
+                  </p>
+                  <p className="text-xs text-[#475569] mt-1">
+                    Start a trip with your base currency or redeem a group invite link.
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#F8FAFC] p-3 border border-[#E2E8F0]">
+                  <p className="text-[11px] font-bold text-[#0D9488] uppercase tracking-wider">
+                    2. Map Your Route
+                  </p>
+                  <p className="text-xs text-[#475569] mt-1">
+                    Search or click stops directly on the route map with day ordering.
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#F8FAFC] p-3 border border-[#E2E8F0]">
+                  <p className="text-[11px] font-bold text-[#F0523A] uppercase tracking-wider">
+                    3. Split &amp; Settle
+                  </p>
+                  <p className="text-xs text-[#475569] mt-1">
+                    Split bills fairly with late-joiner protection and minimal transfers.
+                  </p>
+                </div>
+              </div>
+            </EmptyState>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {visibleTrips.map((trip) => {
@@ -324,7 +366,7 @@ export const DashboardPage: React.FC = () => {
 
                     <div className="flex items-center gap-3 mt-3 text-xs text-[#475569]">
                       <span className="inline-flex items-center gap-1 tabular-nums">
-                        <Calendar className="h-3.5 w-3.5 text-[#94A3B8]" />
+                        <Calendar className="h-3.5 w-3.5 text-[#64748B]" />
                         {trip.startDate} → {trip.endDate}
                       </span>
                       <span className="text-[#CBD5E1]">•</span>
@@ -486,10 +528,12 @@ export const DashboardPage: React.FC = () => {
               variant="secondary"
               size="sm"
               fullWidth
-              onClick={() => openQuickExpense()}
+              onClick={() =>
+                trips.length > 0 ? openQuickExpense() : setCreateTripModalOpen(true)
+              }
             >
               <Receipt className="h-3.5 w-3.5" />
-              Log New Group Expense
+              {trips.length > 0 ? 'Log New Group Expense' : 'Create a Trip First'}
             </Button>
           </Card>
 

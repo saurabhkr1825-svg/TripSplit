@@ -71,6 +71,7 @@ class MockSupabaseHarness {
   lastEmailRedirectTo: string | undefined;
   failProfileUpsert = false;
   failTripsSelect = false;
+  failExpenseInsert = false;
   emitInitialSessionOnSubscribe = false;
   forceZeroRowMutationTables: Set<string> = new Set();
 
@@ -295,6 +296,12 @@ class MockSupabaseHarness {
               if (!tpl || tpl.owner_id !== uid) {
                 return { data: null, error: { message: 'RLS violation: only template owner can add stops' } };
               }
+            }
+            if (table === 'expenses' && self.failExpenseInsert) {
+              return {
+                data: null,
+                error: { message: 'new row violates row-level security policy' },
+              };
             }
             if (
               ['itinerary_stops', 'travel_logistics', 'checklist_items', 'expenses', 'settlements', 'activity_logs'].includes(
@@ -2953,5 +2960,89 @@ describe('P0-3 & P0-4 Cloud Mode regression suite', () => {
       expect(screen.getByText('Settlement confirmed')).toBeInTheDocument();
     });
     expect(harness.db.settlements[0].status).toBe('confirmed');
+  });
+
+  it('shows helpful onboarding & empty states across all routes when a Cloud Mode user has 0 trips and guards failed QuickExpenseModal persistence', async () => {
+    harness.setSession('user-a');
+
+    // Dashboard shows onboarding steps + Join CTA
+    const dashView = renderCloudAppAt('/');
+    await waitFor(() => {
+      expect(screen.getByText('No trips yet')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('button', { name: /Join via Invite Code/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/1\. Create or Join/i)).toBeInTheDocument();
+    dashView.unmount();
+
+    // Balances & Settlement routes must never show blank content with 0 trips
+    const balView = renderCloudAppAt('/balances');
+    await waitFor(() => {
+      expect(screen.getByText('No member balances yet')).toBeInTheDocument();
+    });
+    expect(
+      screen.getAllByRole('button', { name: /Create New Trip/i }).length
+    ).toBeGreaterThanOrEqual(2);
+    balView.unmount();
+
+    const setView = renderCloudAppAt('/settlement');
+    await waitFor(() => {
+      expect(screen.getByText('No settlements to plan yet')).toBeInTheDocument();
+    });
+    setView.unmount();
+
+    const anaView = renderCloudAppAt('/analytics');
+    await waitFor(() => {
+      expect(screen.getByText('No trip data to analyze yet')).toBeInTheDocument();
+    });
+    anaView.unmount();
+
+    // Seed 1 trip and verify failed expense save keeps QuickExpenseModal open with user-friendly error & no false success toast
+    const tripId = await createTripInDb({
+      title: 'Polish Check Trip',
+      subtitle: 'Error check',
+      region: 'India',
+      mapTheme: 'metro',
+      startDate: '2026-10-10',
+      endDate: '2026-10-12',
+      status: 'active',
+      baseCurrency: 'INR',
+      budget: 5000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-10-10', label: 'Oct 10', summary: 'Day 1' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    harness.failExpenseInsert = true;
+    renderCloudAppAt(`/trips/${tripId}?tab=expenses`);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: 'Polish Check Trip' })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Add Expense/i })[0]);
+    const descInput = await screen.findByLabelText(/Description/i);
+    fireEvent.change(descInput, { target: { value: 'Airport Cab' } });
+    fireEvent.change(screen.getByLabelText(/^Amount/i), {
+      target: { value: '450' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/You do not have permission to perform this action/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Expense added')).not.toBeInTheDocument();
+    // Modal stayed open and retained user input
+    expect(
+      (screen.getByLabelText(/Description/i) as HTMLInputElement).value
+    ).toBe('Airport Cab');
+    expect(harness.db.expenses).toHaveLength(0);
   });
 });

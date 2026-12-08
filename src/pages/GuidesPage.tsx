@@ -334,7 +334,7 @@ export const GuidesPage: React.FC = () => {
         </div>
 
         <div className="relative w-full sm:w-64">
-          <Search className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
             value={query}

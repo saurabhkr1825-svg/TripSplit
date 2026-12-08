@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Pencil, Plus, Receipt, Search, Trash2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowLeftRight, Compass, Pencil, Plus, Receipt, Scale, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ExpenseCategory } from '../types';
 import { formatCurrency, getExpenseAmountInCurrency } from '../utils/currency';
@@ -15,6 +16,7 @@ import { BalancesAndSettlements } from '../components/expenses/BalancesAndSettle
 export const ExpensesPage: React.FC<{
   view?: 'all' | 'balances' | 'settlement';
 }> = ({ view = 'all' }) => {
+  const navigate = useNavigate();
   const {
     trips,
     expenses,
@@ -27,6 +29,7 @@ export const ExpensesPage: React.FC<{
     deleteExpense,
     showConfirm,
     setActiveNav,
+    setCreateTripModalOpen,
     canCurrentUserEditExpense,
   } = useApp();
 
@@ -54,9 +57,11 @@ export const ExpensesPage: React.FC<{
   }
 
   const activeTrip = trips.find((t) => t.id === selectedTripId) ?? trips[0];
+  const tripExpenses = activeTrip
+    ? expenses.filter((e) => e.tripId === activeTrip.id)
+    : [];
 
-  const filteredExpenses = expenses.filter((e) => {
-    const matchesTrip = !activeTrip || e.tripId === activeTrip.id;
+  const filteredExpenses = tripExpenses.filter((e) => {
     const matchesCat =
       categoryFilter === 'all' || e.category === categoryFilter;
     const q = search.trim().toLowerCase();
@@ -64,7 +69,7 @@ export const ExpensesPage: React.FC<{
       !q ||
       e.title.toLowerCase().includes(q) ||
       (e.notes?.toLowerCase().includes(q) ?? false);
-    return matchesTrip && matchesCat && matchesSearch;
+    return matchesCat && matchesSearch;
   });
 
   const headerMeta =
@@ -115,95 +120,156 @@ export const ExpensesPage: React.FC<{
               View Balances
             </Button>
           )}
-          <Button
-            variant="coral"
-            onClick={() => openQuickExpense({ tripId: activeTrip?.id })}
-          >
-            <Plus className="h-4 w-4" />
-            Add Expense
-          </Button>
+          {activeTrip ? (
+            <Button
+              variant="coral"
+              onClick={() => openQuickExpense({ tripId: activeTrip.id })}
+            >
+              <Plus className="h-4 w-4" />
+              Add Expense
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              onClick={() => setCreateTripModalOpen(true)}
+            >
+              <Compass className="h-4 w-4" />
+              Create New Trip
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* Trip Selector Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {trips.map((trip) => {
-          const active = trip.id === activeTrip?.id;
-          return (
-            <button
-              key={trip.id}
-              type="button"
-              onClick={() => setSelectedTripId(trip.id)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                active
-                  ? 'bg-[#0F172A] text-white'
-                  : 'bg-white border border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
-              }`}
-            >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: trip.accentColor }}
-              />
-              {trip.title} ({trip.baseCurrency})
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Balances & Settlement Engine for Selected Trip */}
-      {activeTrip && (
-        <BalancesAndSettlements trip={activeTrip} section={view} />
-      )}
-
-      {/* Expense Ledger */}
-      {view === 'all' && (
-      <div className="space-y-4 pt-2">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <h3 className="text-base font-bold text-[#0F172A]">
-            {activeTrip?.title} Ledger ({filteredExpenses.length})
-          </h3>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <select
-              aria-label="Filter by category"
-              value={categoryFilter}
-              onChange={(e) =>
-                setCategoryFilter(e.target.value as ExpenseCategory | 'all')
-              }
-              className="h-9 px-3 rounded-xl border border-[#E2E8F0] bg-white text-xs font-medium text-[#334155]"
-            >
-              <option value="all">All Categories</option>
-              <option value="Accommodation">Accommodation</option>
-              <option value="Food & Dining">Food &amp; Dining</option>
-              <option value="Transport">Transport</option>
-              <option value="Activities">Activities</option>
-              <option value="Groceries">Groceries</option>
-              <option value="Other">Other</option>
-            </select>
-
-            <div className="relative w-full sm:w-56">
-              <Search className="h-3.5 w-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter expenses…"
-                aria-label="Search expenses"
-                className="w-full h-9 pl-8 pr-3 rounded-xl border border-[#E2E8F0] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
-              />
-            </div>
+      {trips.length === 0 ? (
+        <EmptyState
+          icon={
+            view === 'balances' ? (
+              <Scale className="h-5 w-5" />
+            ) : view === 'settlement' ? (
+              <ArrowLeftRight className="h-5 w-5" />
+            ) : (
+              <Receipt className="h-5 w-5" />
+            )
+          }
+          title={
+            view === 'balances'
+              ? 'No member balances yet'
+              : view === 'settlement'
+              ? 'No settlements to plan yet'
+              : 'No trips to log expenses for'
+          }
+          description={
+            view === 'balances'
+              ? 'Create or join a trip first to calculate paid vs consumed totals for each traveler.'
+              : view === 'settlement'
+              ? 'Create a trip and log shared group expenses to generate simplified peer-to-peer settlements.'
+              : 'Create a new trip or join one with an invite code before recording group expenses.'
+          }
+          actionLabel="Create New Trip"
+          onAction={() => setCreateTripModalOpen(true)}
+          secondaryActionLabel="Join via Invite Code"
+          onSecondaryAction={() => navigate('/join')}
+        />
+      ) : (
+        <>
+          {/* Trip Selector Pills */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {trips.map((trip) => {
+              const active = trip.id === activeTrip?.id;
+              return (
+                <button
+                  key={trip.id}
+                  type="button"
+                  onClick={() => setSelectedTripId(trip.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] ${
+                    active
+                      ? 'bg-[#0F172A] text-white'
+                      : 'bg-white border border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: trip.accentColor }}
+                  />
+                  {trip.title} ({trip.baseCurrency})
+                </button>
+              );
+            })}
           </div>
-        </div>
 
-        {filteredExpenses.length === 0 ? (
-          <EmptyState
-            icon={<Receipt className="h-5 w-5" />}
-            title="No expenses match this filter"
-            description="Try clearing the category or search filter, or log a new expense for this trip."
-            actionLabel="Log Expense"
-            onAction={() => openQuickExpense({ tripId: activeTrip?.id })}
-          />
-        ) : (
+          {/* Balances & Settlement Engine for Selected Trip */}
+          {activeTrip && (
+            <BalancesAndSettlements trip={activeTrip} section={view} />
+          )}
+
+          {/* Expense Ledger */}
+          {view === 'all' && activeTrip && (
+          <div className="space-y-4 pt-2">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <h3 className="text-base font-bold text-[#0F172A]">
+                {activeTrip.title} Ledger ({filteredExpenses.length})
+              </h3>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <select
+                  aria-label="Filter by category"
+                  value={categoryFilter}
+                  onChange={(e) =>
+                    setCategoryFilter(e.target.value as ExpenseCategory | 'all')
+                  }
+                  className="h-9 px-3 rounded-xl border border-[#E2E8F0] bg-white text-xs font-medium text-[#334155]"
+                >
+                  <option value="all">All Categories</option>
+                  <option value="Accommodation">Accommodation</option>
+                  <option value="Food & Dining">Food &amp; Dining</option>
+                  <option value="Transport">Transport</option>
+                  <option value="Activities">Activities</option>
+                  <option value="Groceries">Groceries</option>
+                  <option value="Other">Other</option>
+                </select>
+
+                <div className="relative w-full sm:w-56">
+                  <Search className="h-3.5 w-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter expenses…"
+                    aria-label="Search expenses"
+                    className="w-full h-9 pl-8 pr-3 rounded-xl border border-[#E2E8F0] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {filteredExpenses.length === 0 ? (
+              <EmptyState
+                icon={<Receipt className="h-5 w-5" />}
+                title={
+                  tripExpenses.length === 0
+                    ? `No expenses logged for ${activeTrip.title}`
+                    : 'No expenses match this filter'
+                }
+                description={
+                  tripExpenses.length === 0
+                    ? 'Add your first accommodation, meal, or transit expense to split costs with your group.'
+                    : 'Clear the category or search filter to view all recorded expenses for this trip.'
+                }
+                actionLabel="Log Expense"
+                onAction={() => openQuickExpense({ tripId: activeTrip.id })}
+                secondaryActionLabel={
+                  tripExpenses.length > 0 ? 'Clear Filters' : undefined
+                }
+                onSecondaryAction={
+                  tripExpenses.length > 0
+                    ? () => {
+                        setCategoryFilter('all');
+                        setSearch('');
+                      }
+                    : undefined
+                }
+              />
+            ) : (
           <>
             {/* Desktop Table */}
             <Card className="hidden md:block overflow-hidden">
@@ -311,7 +377,7 @@ export const ExpensesPage: React.FC<{
                                 </button>
                               </div>
                             ) : (
-                              <span className="text-[11px] text-[#94A3B8]">—</span>
+                              <span className="text-[11px] text-[#64748B]">—</span>
                             )}
                           </td>
                         </tr>
@@ -412,6 +478,8 @@ export const ExpensesPage: React.FC<{
           </>
         )}
       </div>
+      )}
+        </>
       )}
     </div>
   );
