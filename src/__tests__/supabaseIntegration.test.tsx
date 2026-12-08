@@ -72,6 +72,7 @@ class MockSupabaseHarness {
   failProfileUpsert = false;
   failTripsSelect = false;
   emitInitialSessionOnSubscribe = false;
+  forceZeroRowMutationTables: Set<string> = new Set();
 
   db: Record<string, Array<Record<string, unknown>>> = {
     profiles: [],
@@ -353,10 +354,21 @@ class MockSupabaseHarness {
 
         if (op === 'update') {
           const matched = applyFilters(self.db[table]).filter((row) => {
+            if (self.forceZeroRowMutationTables.has(table)) return false;
             if (table === 'trip_templates') return row.owner_id === uid;
             if (table === 'trip_template_stops') {
               const tpl = self.db.trip_templates.find((t) => t.id === row.template_id);
               return Boolean(tpl && tpl.owner_id === uid);
+            }
+            if (table === 'settlements') {
+              return (
+                self.isAdmin(String(row.trip_id), uid) ||
+                (self.isMember(String(row.trip_id), uid) &&
+                  row.to_member_id === uid)
+              );
+            }
+            if (table === 'itinerary_stops') {
+              return self.isActiveMember(String(row.trip_id), uid);
             }
             return true;
           });
@@ -405,10 +417,21 @@ class MockSupabaseHarness {
 
         if (op === 'delete') {
           const toDelete = applyFilters(self.db[table]).filter((row) => {
+            if (self.forceZeroRowMutationTables.has(table)) return false;
             if (table === 'trip_templates') return row.owner_id === uid;
             if (table === 'trip_template_stops') {
               const tpl = self.db.trip_templates.find((t) => t.id === row.template_id);
               return Boolean(tpl && tpl.owner_id === uid);
+            }
+            if (table === 'settlements') {
+              return (
+                self.isAdmin(String(row.trip_id), uid) ||
+                (self.isActiveMember(String(row.trip_id), uid) &&
+                  (row.created_by === uid || row.from_member_id === uid))
+              );
+            }
+            if (table === 'itinerary_stops') {
+              return self.isActiveMember(String(row.trip_id), uid);
             }
             return true;
           });
@@ -1370,8 +1393,14 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
     );
     expect(balances.find((b) => b.memberId === 'user-b')?.netBalance).toBe(-1000);
 
-    // Confirm settlement in DB -> reloads confirmed -> zero balance
-    await confirmSettlementInDb(pendingSet.id, 'user-b');
+    // Payer Bob (non-recipient, non-admin) cannot confirm settlement -> RLS 0 rows
+    await expect(confirmSettlementInDb(pendingSet.id, 'user-b')).rejects.toThrow(
+      /only the payment recipient or a trip admin can confirm/i
+    );
+
+    // Recipient / Admin Alice confirms settlement in DB -> reloads confirmed -> zero balance
+    harness.setSession('user-a');
+    await confirmSettlementInDb(pendingSet.id, 'user-a');
     ws = await fetchWorkspaceData('user-b');
     expect(ws.settlements[0].status).toBe('confirmed');
     balances = calculateMemberBalances(
@@ -1382,7 +1411,8 @@ describe('Milestone 4 Supabase backend integration, collaboration & RLS', () => 
     );
     expect(balances.every((b) => b.netBalance === 0)).toBe(true);
 
-    // Delete settlement -> balance restored
+    // Creator/payer Bob deletes his own settlement -> balance restored
+    harness.setSession('user-b');
     await deleteSettlementInDb(pendingSet.id);
     ws = await fetchWorkspaceData('user-b');
     balances = calculateMemberBalances(
@@ -2577,5 +2607,351 @@ describe('Custom trip templates CRUD, RLS & atomic trip creation', () => {
     expect(
       harness.db.trips.find((t) => t.id === createdTrip!.id)
     ).toBeTruthy();
+  });
+});
+
+describe('P0-3 & P0-4 Cloud Mode regression suite', () => {
+  let harness: MockSupabaseHarness;
+
+  beforeEach(() => {
+    cleanup();
+    localStorage.clear();
+    harness = new MockSupabaseHarness();
+    harness.seedUser({
+      id: 'user-a',
+      email: 'alice@tripsplit.dev',
+      password: 'password123',
+      name: 'Alice Admin',
+    });
+    harness.seedUser({
+      id: 'user-b',
+      email: 'bob@tripsplit.dev',
+      password: 'password123',
+      name: 'Bob Member',
+    });
+    harness.seedUser({
+      id: 'user-c',
+      email: 'charlie@tripsplit.dev',
+      password: 'password123',
+      name: 'Charlie Member',
+    });
+    setSupabaseClientForTesting(harness.createClient());
+    setProductionModeForTesting(false);
+    setSupabaseConfigOverrideForTesting({
+      url: 'https://test.supabase.co',
+      anonKey: 'test-anon-key',
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    setSupabaseClientForTesting(null);
+    setSupabaseConfigOverrideForTesting(null);
+    setProductionModeForTesting(false);
+  });
+
+  it('persists Cloud Mode itinerary updates, transport mode changes, reordering, and stop deletion accurately', async () => {
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'Swiss Rail Loop',
+      subtitle: 'Zurich & Lucerne',
+      region: 'Switzerland',
+      mapTheme: 'alpine',
+      startDate: '2026-08-01',
+      endDate: '2026-08-03',
+      status: 'active',
+      baseCurrency: 'CHF',
+      budget: 2000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [
+        { date: '2026-08-01', label: 'Day 1', summary: 'Arrival' },
+        { date: '2026-08-02', label: 'Day 2', summary: 'Lakes' },
+      ],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const stop1 = await insertStopInDb(tripId, {
+      dayIndex: 0,
+      order: 0,
+      title: 'Zurich HB',
+      category: 'transit',
+      address: 'Bahnhofplatz, Zurich',
+      arrivalTime: '09:00',
+      departureTime: '10:00',
+      lat: 47.3779,
+      lng: 8.5402,
+      transitToNext: {
+        mode: 'drive',
+        durationLabel: '50m',
+        distanceLabel: '52 km',
+      },
+    });
+    const stop2 = await insertStopInDb(tripId, {
+      dayIndex: 0,
+      order: 1,
+      title: 'Lucerne Chapel',
+      category: 'activity',
+      address: 'Kapellbrucke, Lucerne',
+      arrivalTime: '11:00',
+      departureTime: '13:00',
+      lat: 47.0516,
+      lng: 8.3075,
+    });
+
+    renderCloudAppAt(`/trips/${tripId}`);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Zurich HB').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Lucerne Chapel').length).toBeGreaterThan(0);
+    });
+
+    // 1. Update stop title via AddStopModal opened from Edit button -> persisted to Supabase
+    fireEvent.click(screen.getByLabelText('Edit Zurich HB'));
+    const titleInput = await screen.findByLabelText(/Place or Activity Name/i);
+    fireEvent.change(titleInput, { target: { value: 'Zurich Old Town' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Stop Changes/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Zurich Old Town').length).toBeGreaterThan(0);
+    });
+    await waitFor(() => {
+      const dbStop1 = harness.db.itinerary_stops.find((s) => s.id === stop1.id);
+      expect(dbStop1?.title).toBe('Zurich Old Town');
+    });
+
+    // 2. Update transport mode on first stop -> persisted without stale closure
+    const modeSelect = screen.getByLabelText('Travel mode to next stop');
+    fireEvent.change(modeSelect, { target: { value: 'train' } });
+
+    await waitFor(() => {
+      const dbStop1 = harness.db.itinerary_stops.find((s) => s.id === stop1.id);
+      expect(
+        (dbStop1?.transit_to_next as { mode?: string } | null)?.mode
+      ).toBe('train');
+    });
+
+    // 3. Reorder stops (move second stop up to index 0) -> persisted order_index in DB
+    const moveUpButtons = screen.getAllByLabelText('Move stop up');
+    fireEvent.click(moveUpButtons[1]);
+
+    await waitFor(() => {
+      const dbStop2 = harness.db.itinerary_stops.find((s) => s.id === stop2.id);
+      const dbStop1 = harness.db.itinerary_stops.find((s) => s.id === stop1.id);
+      expect(dbStop2?.sort_order).toBe(0);
+      expect(dbStop1?.sort_order).toBe(1);
+    });
+
+    // 4. Delete stop -> confirm dialog -> removed in DB and remaining stops reindexed to 0
+    fireEvent.click(screen.getByLabelText('Delete Zurich Old Town'));
+    const confirmRemoveBtn = await screen.findByRole('button', {
+      name: /Remove Stop/i,
+    });
+    fireEvent.click(confirmRemoveBtn);
+
+    await waitFor(() => {
+      expect(harness.db.itinerary_stops).toHaveLength(1);
+      expect(harness.db.itinerary_stops[0].id).toBe(stop2.id);
+      expect(harness.db.itinerary_stops[0].sort_order).toBe(0);
+    });
+    expect(screen.queryByLabelText('Edit Zurich Old Town')).not.toBeInTheDocument();
+    expect(screen.getByText('Stop removed')).toBeInTheDocument();
+
+    // 5. Forced 0-row delete on remaining stop -> shows error, no false success toast, preserves local stop
+    harness.forceZeroRowMutationTables.add('itinerary_stops');
+    fireEvent.click(screen.getByLabelText('Delete Lucerne Chapel'));
+    const confirmSecondBtn = await screen.findByRole('button', {
+      name: /Remove Stop/i,
+    });
+    fireEvent.click(confirmSecondBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Could not delete stop')).toBeInTheDocument();
+    });
+    expect(harness.db.itinerary_stops).toHaveLength(1);
+    expect(screen.getAllByText('Lucerne Chapel').length).toBeGreaterThan(0);
+    harness.forceZeroRowMutationTables.delete('itinerary_stops');
+  });
+
+  it('prevents unauthorized expense/settlement mutations in UI and DB and avoids false success toasts on 0-row responses', async () => {
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'Kyoto Group Trip',
+      subtitle: 'Autumn temples',
+      region: 'Japan',
+      mapTheme: 'coastal',
+      startDate: '2026-09-01',
+      endDate: '2026-09-05',
+      status: 'active',
+      baseCurrency: 'USD',
+      budget: 3000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-09-01', label: 'Day 1', summary: 'Arrival' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const invite = await createTripInviteInDb(tripId, 'user-a', { role: 'member' });
+    harness.setSession('user-b');
+    await acceptTripInviteInDb(invite.code);
+    harness.setSession('user-c');
+    await acceptTripInviteInDb(invite.code);
+
+    // Alice creates expense paid by Alice
+    harness.setSession('user-a');
+    const aliceExp = await createExpenseInDb(
+      {
+        tripId,
+        title: 'Alice Hotel Deposit',
+        amount: 300,
+        currency: 'USD',
+        baseCurrency: 'USD',
+        exchangeRateToBase: 1,
+        amountInBase: 300,
+        category: 'Accommodation',
+        date: '2026-09-01',
+        paidById: 'user-a',
+        splitType: 'equal',
+        splits: [
+          { memberId: 'user-a', amount: 100 },
+          { memberId: 'user-b', amount: 100 },
+          { memberId: 'user-c', amount: 100 },
+        ],
+      },
+      'user-a'
+    );
+
+    // Bob creates expense paid by Bob, plus a pending settlement Bob -> Charlie
+    harness.setSession('user-b');
+    const bobExp = await createExpenseInDb(
+      {
+        tripId,
+        title: 'Bob Train Tickets',
+        amount: 90,
+        currency: 'USD',
+        baseCurrency: 'USD',
+        exchangeRateToBase: 1,
+        amountInBase: 90,
+        category: 'Transport',
+        date: '2026-09-01',
+        paidById: 'user-b',
+        splitType: 'equal',
+        splits: [
+          { memberId: 'user-a', amount: 30 },
+          { memberId: 'user-b', amount: 30 },
+          { memberId: 'user-c', amount: 30 },
+        ],
+      },
+      'user-b'
+    );
+
+    const settlement = await createSettlementInDb(
+      {
+        tripId,
+        fromMemberId: 'user-b',
+        toMemberId: 'user-c',
+        amount: 50,
+        currency: 'USD',
+        baseCurrency: 'USD',
+        exchangeRateToBase: 1,
+        amountInBase: 50,
+        method: 'Cash',
+        date: '2026-09-02',
+        status: 'pending',
+      },
+      'user-b'
+    );
+
+    // DB level checks: Bob (payer, non-admin) CANNOT confirm; Charlie (recipient, non-creator/payer/admin) CANNOT delete
+    harness.setSession('user-b');
+    await expect(confirmSettlementInDb(settlement.id, 'user-b')).rejects.toThrow(
+      /only the payment recipient or a trip admin can confirm/i
+    );
+
+    harness.setSession('user-c');
+    await expect(deleteSettlementInDb(settlement.id)).rejects.toThrow(
+      /permission to delete/i
+    );
+
+    // Force 0-row PostgREST response for expenses delete even if session matches -> repository throws
+    harness.setSession('user-a');
+    harness.forceZeroRowMutationTables.add('expenses');
+    await expect(deleteExpenseInDb(aliceExp.id)).rejects.toThrow(
+      /permission to delete/i
+    );
+    harness.forceZeroRowMutationTables.delete('expenses');
+    expect(harness.db.expenses).toHaveLength(2);
+
+    // UI check on ExpensesPage as Bob: cannot edit/delete Alice's expense, can edit/delete his own
+    harness.setSession('user-b');
+    const expView = renderCloudAppAt('/expenses');
+    await waitFor(() => {
+      expect(screen.getAllByText('Alice Hotel Deposit').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Bob Train Tickets').length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByLabelText('Edit Alice Hotel Deposit')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Delete Alice Hotel Deposit')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Edit Bob Train Tickets')).toBeInTheDocument();
+    expect(screen.getByLabelText('Delete Bob Train Tickets')).toBeInTheDocument();
+
+    // Test 0-row mutation via UI on Bob's own expense -> no false success toast & item remains
+    harness.forceZeroRowMutationTables.add('expenses');
+    fireEvent.click(screen.getByLabelText('Delete Bob Train Tickets'));
+    const confirmDialog = await screen.findByRole('dialog');
+    const confirmExpenseBtn = within(confirmDialog).getByRole('button', {
+      name: /^Delete$/i,
+    });
+    fireEvent.click(confirmExpenseBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Could not delete expense')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Expense deleted')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Bob Train Tickets').length).toBeGreaterThan(0);
+    expect(harness.db.expenses.some((e) => e.id === bobExp.id)).toBe(true);
+    harness.forceZeroRowMutationTables.delete('expenses');
+    expView.unmount();
+
+    // UI check on BalancesAndSettlements as Bob (payer, non-admin): Confirm is hidden, Delete is visible
+    harness.setSession('user-b');
+    const bobBalView = renderCloudAppAt(`/trips/${tripId}?tab=expenses`);
+    await waitFor(() => {
+      expect(screen.getByText(/Settlement History/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByLabelText('Confirm settlement from Bob')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Delete settlement from Bob')).toBeInTheDocument();
+    bobBalView.unmount();
+
+    // UI check on BalancesAndSettlements as Charlie (recipient, non-admin, non-creator/payer):
+    // Confirm IS visible, Delete IS hidden
+    harness.setSession('user-c');
+    renderCloudAppAt(`/trips/${tripId}?tab=expenses`);
+    await waitFor(() => {
+      expect(screen.getByLabelText('Confirm settlement from Bob')).toBeInTheDocument();
+    });
+    expect(screen.queryByLabelText('Delete settlement from Bob')).not.toBeInTheDocument();
+
+    // Force 0-row mutation when Charlie clicks Confirm -> error toast, no false success toast, still pending
+    harness.forceZeroRowMutationTables.add('settlements');
+    fireEvent.click(screen.getByLabelText('Confirm settlement from Bob'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Cannot confirm settlement')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Settlement confirmed')).not.toBeInTheDocument();
+    expect(harness.db.settlements[0].status).toBe('pending');
+    expect(screen.getByLabelText('Confirm settlement from Bob')).toBeInTheDocument();
+    harness.forceZeroRowMutationTables.delete('settlements');
+
+    // Now allow DB update -> Charlie confirms successfully
+    fireEvent.click(screen.getByLabelText('Confirm settlement from Bob'));
+    await waitFor(() => {
+      expect(screen.getByText('Settlement confirmed')).toBeInTheDocument();
+    });
+    expect(harness.db.settlements[0].status).toBe('confirmed');
   });
 });

@@ -250,16 +250,30 @@ export async function updateTripInDb(
   if (updates.accentColor !== undefined) patch.accent_color = updates.accentColor;
   if (updates.days !== undefined) patch.days = updates.days;
 
-  const { error } = await supabase.from('trips').update(patch).eq('id', tripId);
+  const { data, error } = await supabase
+    .from('trips')
+    .update(patch)
+    .eq('id', tripId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Trip not found or only trip admins can update trip settings.');
+  }
 }
 
 export async function deleteTripInDb(tripId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase.from('trips').delete().eq('id', tripId);
+  const { data, error } = await supabase
+    .from('trips')
+    .delete()
+    .eq('id', tripId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Trip not found or only trip admins can delete this trip.');
+  }
 }
 
 export async function updateTripMemberRoleInDb(
@@ -270,12 +284,16 @@ export async function updateTripMemberRoleInDb(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('trip_members')
     .update({ role })
     .eq('trip_id', tripId)
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Member not found or only trip admins can update roles.');
+  }
 }
 
 export async function updateTripMemberStatusInDb(
@@ -293,12 +311,16 @@ export async function updateTripMemberStatusInDb(
     patch.left_at = new Date().toISOString();
   }
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('trip_members')
     .update(patch)
     .eq('trip_id', tripId)
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Member not found or only trip admins can update member status.');
+  }
 }
 
 export async function removeTripMemberFromDb(
@@ -308,12 +330,16 @@ export async function removeTripMemberFromDb(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('trip_members')
     .delete()
     .eq('trip_id', tripId)
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Member not found or only trip admins can remove members.');
+  }
 }
 
 export async function fetchTripInvitesFromDb(
@@ -438,11 +464,15 @@ export async function revokeTripInviteInDb(inviteId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('trip_invites')
     .update({ revoked_at: new Date().toISOString() })
-    .eq('id', inviteId);
+    .eq('id', inviteId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Invite not found or only trip admins can revoke invitations.');
+  }
 }
 
 export async function acceptTripInviteInDb(code: string): Promise<string> {
@@ -516,22 +546,30 @@ export async function updateStopInDb(
     patch.transit_to_next = updates.transitToNext ?? null;
   }
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('itinerary_stops')
     .update(patch)
-    .eq('id', stopId);
+    .eq('id', stopId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Itinerary stop not found or active trip membership is required.');
+  }
 }
 
 export async function deleteStopInDb(stopId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('itinerary_stops')
     .delete()
-    .eq('id', stopId);
+    .eq('id', stopId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Itinerary stop not found or active trip membership is required.');
+  }
 }
 
 export async function insertLogisticsInDb(
@@ -596,22 +634,30 @@ export async function updateLogisticsInDb(
   }
   if (updates.status !== undefined) patch.status = updates.status;
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('travel_logistics')
     .update(patch)
-    .eq('id', itemId);
+    .eq('id', itemId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Booking not found or active trip membership is required.');
+  }
 }
 
 export async function deleteLogisticsInDb(itemId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('travel_logistics')
     .delete()
-    .eq('id', itemId);
+    .eq('id', itemId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Booking not found or active trip membership is required.');
+  }
 }
 
 export async function insertChecklistInDb(
@@ -652,22 +698,30 @@ export async function updateChecklistInDb(
   if (updates.completed !== undefined) patch.completed = updates.completed;
   if (updates.group !== undefined) patch.group_name = updates.group;
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('checklist_items')
     .update(patch)
-    .eq('id', itemId);
+    .eq('id', itemId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Checklist item not found or active trip membership is required.');
+  }
 }
 
 export async function deleteChecklistInDb(itemId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('checklist_items')
     .delete()
-    .eq('id', itemId);
+    .eq('id', itemId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Checklist item not found or active trip membership is required.');
+  }
 }
 
 export async function logActivityInDb(

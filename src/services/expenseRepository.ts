@@ -163,8 +163,15 @@ export async function deleteExpenseInDb(expenseId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase.from('expenses').delete().eq('id', expenseId);
+  const { data, error } = await supabase
+    .from('expenses')
+    .delete()
+    .eq('id', expenseId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Expense not found or you do not have permission to delete it.');
+  }
 }
 
 export async function createSettlementInDb(
@@ -217,26 +224,36 @@ export async function confirmSettlementInDb(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('settlements')
     .update({
       status: 'confirmed',
       confirmed_at: new Date().toISOString(),
       confirmed_by: confirmedBy,
     })
-    .eq('id', settlementId);
+    .eq('id', settlementId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error(
+      'Settlement not found or only the payment recipient or a trip admin can confirm it.'
+    );
+  }
 }
 
 export async function deleteSettlementInDb(settlementId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('settlements')
     .delete()
-    .eq('id', settlementId);
+    .eq('id', settlementId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Settlement not found or you do not have permission to delete it.');
+  }
 }
 
 export async function updateExpenseBaseSnapshotInDb(
@@ -250,7 +267,7 @@ export async function updateExpenseBaseSnapshotInDb(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('expenses')
     .update({
       base_currency: snapshot.baseCurrency,
@@ -260,8 +277,12 @@ export async function updateExpenseBaseSnapshotInDb(
         snapshot.baseCurrency
       ),
     })
-    .eq('id', expenseId);
+    .eq('id', expenseId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Expense not found or you do not have permission to update it.');
+  }
 }
 
 export async function updateSettlementBaseSnapshotInDb(
@@ -275,7 +296,7 @@ export async function updateSettlementBaseSnapshotInDb(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not configured');
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('settlements')
     .update({
       base_currency: snapshot.baseCurrency,
@@ -285,6 +306,10 @@ export async function updateSettlementBaseSnapshotInDb(
         snapshot.baseCurrency
       ),
     })
-    .eq('id', settlementId);
+    .eq('id', settlementId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Settlement not found or you do not have permission to update it.');
+  }
 }

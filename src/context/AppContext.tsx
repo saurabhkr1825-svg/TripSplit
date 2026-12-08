@@ -860,6 +860,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const canCurrentUserEditExpense = useCallback(
     (trip: Trip, expense: Expense): boolean => {
       if (isCurrentUserTripAdmin(trip)) return true;
+      if (trip.tripMembers && trip.tripMembers.length > 0) {
+        const myMembership = trip.tripMembers.find(
+          (tm) => tm.memberId === currentUserId
+        );
+        if (!myMembership || myMembership.status !== 'active') return false;
+      }
       return (
         expense.createdBy === currentUserId || expense.paidById === currentUserId
       );
@@ -1155,9 +1161,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!target) return;
 
     if (isCloudMode && authUserId) {
-      setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
       void deleteExpenseInDb(expenseId)
         .then(() => {
+          setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
           pushToast({
             type: 'info',
             title: 'Expense deleted',
@@ -1165,7 +1171,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           });
         })
         .catch((err) => {
-          setExpenses((prev) => [target, ...prev]);
           pushToast({
             type: 'error',
             title: 'Could not delete expense',
@@ -1391,9 +1396,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!target) return;
 
     if (isCloudMode && authUserId) {
-      setSettlements((prev) => prev.filter((s) => s.id !== settlementId));
       void deleteSettlementInDb(settlementId)
         .then(() => {
+          setSettlements((prev) => prev.filter((s) => s.id !== settlementId));
           pushToast({
             type: 'info',
             title: 'Settlement removed',
@@ -1403,7 +1408,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           });
         })
         .catch((err) => {
-          setSettlements((prev) => [target, ...prev]);
           pushToast({
             type: 'error',
             title: 'Could not remove settlement',
@@ -2081,7 +2085,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             if (leg.source !== 'osrm') return;
             const seg = transitSegmentFromRoute(leg, curr.transitToNext?.notes);
             if (isCloudMode) {
-              void updateStopInDb(curr.id, { transitToNext: seg });
+              void updateStopInDb(curr.id, { transitToNext: seg }).catch(
+                () => {}
+              );
             }
             setTrips((prev) =>
               prev.map((t) => {
@@ -2180,21 +2186,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
-    let nextStopsSnapshot: ItineraryStop[] = [];
+    if (!trip) return;
+    const existingDayStops = trip.stops.filter(
+      (s) => s.dayIndex === stop.dayIndex
+    );
+    const newStop: ItineraryStop = {
+      ...stop,
+      id: `stop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      order: existingDayStops.length,
+    };
+    const nextStopsSnapshot = recalculateStopEstimates([...trip.stops, newStop]);
+
     setTrips((prev) =>
-      prev.map((t) => {
-        if (t.id !== tripId) return t;
-        const existingDayStops = t.stops.filter(
-          (s) => s.dayIndex === stop.dayIndex
-        );
-        const newStop: ItineraryStop = {
-          ...stop,
-          id: `stop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          order: existingDayStops.length,
-        };
-        nextStopsSnapshot = recalculateStopEstimates([...t.stops, newStop]);
-        return { ...t, stops: nextStopsSnapshot };
-      })
+      prev.map((t) =>
+        t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+      )
     );
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
@@ -2222,56 +2228,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     stopId,
     updates
   ) => {
-    let nextStopsSnapshot: ItineraryStop[] = [];
-    setTrips((prev) =>
-      prev.map((trip) => {
-        if (trip.id !== tripId) return trip;
-        const current = trip.stops.find((s) => s.id === stopId);
-        if (!current) return trip;
+    const trip = trips.find((t) => t.id === tripId);
+    const current = trip?.stops.find((s) => s.id === stopId);
+    if (!trip || !current) return;
 
-        const targetDay = updates.dayIndex ?? current.dayIndex;
-        const dayChanged = targetDay !== current.dayIndex;
+    const targetDay = updates.dayIndex ?? current.dayIndex;
+    const dayChanged = targetDay !== current.dayIndex;
 
-        let updatedStops = trip.stops.map((s) => {
-          if (s.id !== stopId) return s;
-          return {
-            ...s,
-            ...updates,
-            dayIndex: targetDay,
-            order: dayChanged
-              ? trip.stops.filter(
-                  (x) => x.dayIndex === targetDay && x.id !== stopId
-                ).length
-              : updates.order ?? s.order,
-          };
-        });
+    let updatedStops = trip.stops.map((s) => {
+      if (s.id !== stopId) return s;
+      return {
+        ...s,
+        ...updates,
+        dayIndex: targetDay,
+        order: dayChanged
+          ? trip.stops.filter(
+              (x) => x.dayIndex === targetDay && x.id !== stopId
+            ).length
+          : updates.order ?? s.order,
+      };
+    });
 
-        if (dayChanged) {
-          const reindexDay = (dayIdx: number, list: ItineraryStop[]) => {
-            const ordered = list
-              .filter((s) => s.dayIndex === dayIdx)
-              .sort((a, b) => a.order - b.order);
-            const orderMap = new Map(ordered.map((s, idx) => [s.id, idx]));
-            return list.map((s) =>
-              s.dayIndex === dayIdx && orderMap.has(s.id)
-                ? { ...s, order: orderMap.get(s.id)! }
-                : s
-            );
-          };
-          updatedStops = reindexDay(current.dayIndex, updatedStops);
-          updatedStops = reindexDay(targetDay, updatedStops);
-        }
+    if (dayChanged) {
+      const reindexDay = (dayIdx: number, list: ItineraryStop[]) => {
+        const ordered = list
+          .filter((s) => s.dayIndex === dayIdx)
+          .sort((a, b) => a.order - b.order);
+        const orderMap = new Map(ordered.map((s, idx) => [s.id, idx]));
+        return list.map((s) =>
+          s.dayIndex === dayIdx && orderMap.has(s.id)
+            ? { ...s, order: orderMap.get(s.id)! }
+            : s
+        );
+      };
+      updatedStops = reindexDay(current.dayIndex, updatedStops);
+      updatedStops = reindexDay(targetDay, updatedStops);
+    }
 
-        nextStopsSnapshot = recalculateStopEstimates(updatedStops);
-        return { ...trip, stops: nextStopsSnapshot };
-      })
-    );
+    const nextStopsSnapshot = recalculateStopEstimates(updatedStops);
+    const prevStopById = new Map(trip.stops.map((s) => [s.id, s]));
+    const changedStops = nextStopsSnapshot.filter((st) => {
+      if (st.id === stopId) return true;
+      const prevSt = prevStopById.get(st.id);
+      if (!prevSt) return true;
+      return (
+        prevSt.dayIndex !== st.dayIndex ||
+        prevSt.order !== st.order ||
+        JSON.stringify(prevSt.transitToNext ?? null) !==
+          JSON.stringify(st.transitToNext ?? null)
+      );
+    });
 
     if (isCloudMode) {
-      for (const st of nextStopsSnapshot) {
-        void updateStopInDb(st.id, st);
-      }
+      void Promise.all(changedStops.map((st) => updateStopInDb(st.id, st)))
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+            )
+          );
+          if (nextStopsSnapshot.length > 0) {
+            refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+          }
+          pushToast({
+            type: 'success',
+            title: 'Itinerary stop updated',
+            description: updates.title ?? current.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not update stop',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
     }
+
+    setTrips((prev) =>
+      prev.map((t) =>
+        t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+      )
+    );
 
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
@@ -2320,56 +2360,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const deleteItineraryStop = (tripId: string, stopId: string) => {
     const trip = trips.find((t) => t.id === tripId);
     const removed = trip?.stops.find((s) => s.id === stopId);
-    let nextStopsSnapshot: ItineraryStop[] = [];
-    setTrips((prev) =>
-      prev.map((t) => {
-        if (t.id !== tripId) return t;
-        nextStopsSnapshot = recalculateStopEstimates(
-          t.stops.filter((s) => s.id !== stopId)
-        );
-        return { ...t, stops: nextStopsSnapshot };
-      })
+    if (!trip || !removed) return;
+
+    const remaining = trip.stops.filter((s) => s.id !== stopId);
+    const sameDayOrdered = remaining
+      .filter((s) => s.dayIndex === removed.dayIndex)
+      .sort((a, b) => a.order - b.order);
+    const orderMap = new Map(sameDayOrdered.map((s, idx) => [s.id, idx]));
+    const reindexed = remaining.map((s) =>
+      orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
     );
+    const nextStopsSnapshot = recalculateStopEstimates(reindexed);
+    const prevStopById = new Map(trip.stops.map((s) => [s.id, s]));
+    const changedRemaining = nextStopsSnapshot.filter((st) => {
+      const prevSt = prevStopById.get(st.id);
+      if (!prevSt) return false;
+      return (
+        prevSt.order !== st.order ||
+        JSON.stringify(prevSt.transitToNext ?? null) !==
+          JSON.stringify(st.transitToNext ?? null)
+      );
+    });
 
     if (isCloudMode) {
-      void deleteStopInDb(stopId).catch((err) => {
-        pushToast({
-          type: 'error',
-          title: 'Could not delete stop',
-          description: err instanceof Error ? err.message : 'Error.',
+      void deleteStopInDb(stopId)
+        .then(async () => {
+          if (changedRemaining.length > 0) {
+            await Promise.all(
+              changedRemaining.map((st) =>
+                updateStopInDb(st.id, {
+                  order: st.order,
+                  transitToNext: st.transitToNext,
+                })
+              )
+            );
+          }
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+            )
+          );
+          if (nextStopsSnapshot.length > 0) {
+            refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+          }
+          pushToast({
+            type: 'info',
+            title: 'Stop removed',
+            description: removed.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not delete stop',
+            description: err instanceof Error ? err.message : 'Error.',
+          });
         });
-      });
-      if (nextStopsSnapshot.length > 0) {
-        refreshDriveLegsAsync(tripId, nextStopsSnapshot);
-      }
-      if (removed) {
-        pushToast({
-          type: 'info',
-          title: 'Stop removed',
-          description: removed.title,
-        });
-      }
       return;
     }
 
+    setTrips((prev) =>
+      prev.map((t) =>
+        t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+      )
+    );
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
-    if (removed) {
-      pushToast({
-        type: 'info',
-        title: 'Stop removed',
-        description: removed.title,
-        undoLabel: 'Undo',
-        onUndo: () => {
-          setTrips((prev) =>
-            prev.map((t) =>
-              t.id === tripId ? { ...t, stops: [...t.stops, removed] } : t
-            )
-          );
-        },
-      });
-    }
+    pushToast({
+      type: 'info',
+      title: 'Stop removed',
+      description: removed.title,
+      undoLabel: 'Undo',
+      onUndo: () => {
+        setTrips((prev) =>
+          prev.map((t) =>
+            t.id === tripId ? { ...t, stops: [...t.stops, removed] } : t
+          )
+        );
+      },
+    });
   };
 
   const moveItineraryStop = (
@@ -2377,41 +2447,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     stopId: string,
     direction: 'up' | 'down'
   ) => {
-    let nextStopsSnapshot: ItineraryStop[] = [];
-    setTrips((prev) =>
-      prev.map((t) => {
-        if (t.id !== tripId) return t;
-        const target = t.stops.find((s) => s.id === stopId);
-        if (!target) return t;
-        const dayStops = t.stops
-          .filter((s) => s.dayIndex === target.dayIndex)
-          .sort((a, b) => a.order - b.order);
-        const idx = dayStops.findIndex((s) => s.id === stopId);
-        const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-        if (swapIdx < 0 || swapIdx >= dayStops.length) return t;
+    const trip = trips.find((t) => t.id === tripId);
+    const target = trip?.stops.find((s) => s.id === stopId);
+    if (!trip || !target) return;
 
-        const reordered = [...dayStops];
-        const [moved] = reordered.splice(idx, 1);
-        reordered.splice(swapIdx, 0, moved);
-        const orderMap = new Map(reordered.map((s, i) => [s.id, i]));
+    const dayStops = trip.stops
+      .filter((s) => s.dayIndex === target.dayIndex)
+      .sort((a, b) => a.order - b.order);
+    const idx = dayStops.findIndex((s) => s.id === stopId);
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= dayStops.length) return;
 
-        nextStopsSnapshot = recalculateStopEstimates(
-          t.stops.map((s) =>
-            orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
-          )
-        );
+    const reordered = [...dayStops];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+    const orderMap = new Map(reordered.map((s, i) => [s.id, i]));
 
-        return {
-          ...t,
-          stops: nextStopsSnapshot,
-        };
-      })
+    const nextStopsSnapshot = recalculateStopEstimates(
+      trip.stops.map((s) =>
+        orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
+      )
     );
+    const prevStopById = new Map(trip.stops.map((s) => [s.id, s]));
+    const changedStops = nextStopsSnapshot.filter((st) => {
+      const prevSt = prevStopById.get(st.id);
+      if (!prevSt) return true;
+      return (
+        prevSt.order !== st.order ||
+        JSON.stringify(prevSt.transitToNext ?? null) !==
+          JSON.stringify(st.transitToNext ?? null)
+      );
+    });
+
     if (isCloudMode) {
-      for (const st of nextStopsSnapshot) {
-        void updateStopInDb(st.id, st);
-      }
+      void Promise.all(changedStops.map((st) => updateStopInDb(st.id, st)))
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+            )
+          );
+          if (nextStopsSnapshot.length > 0) {
+            refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+          }
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not reorder stops',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
     }
+
+    setTrips((prev) =>
+      prev.map((t) =>
+        t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+      )
+    );
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
@@ -2422,33 +2517,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     stopId: string,
     mode: TravelMode
   ) => {
-    let nextStopsSnapshot: ItineraryStop[] = [];
-    setTrips((prev) =>
-      prev.map((t) => {
-        if (t.id !== tripId) return t;
-        const updated = t.stops.map((s) => {
-          if (s.id !== stopId) return s;
-          const prevSeg = s.transitToNext ?? {
-            mode,
-            durationLabel: '~20 min',
-            distanceLabel: '~4.2 km',
-            isEstimate: true,
-            source: 'straight-line' as const,
-          };
-          return { ...s, transitToNext: { ...prevSeg, mode } };
-        });
-        nextStopsSnapshot = recalculateStopEstimates(updated);
-        return { ...t, stops: nextStopsSnapshot };
-      })
-    );
+    const trip = trips.find((t) => t.id === tripId);
+    if (!trip) return;
+    const updated = trip.stops.map((s) => {
+      if (s.id !== stopId) return s;
+      const prevSeg = s.transitToNext ?? {
+        mode,
+        durationLabel: '~20 min',
+        distanceLabel: '~4.2 km',
+        isEstimate: true,
+        source: 'straight-line' as const,
+      };
+      return { ...s, transitToNext: { ...prevSeg, mode } };
+    });
+    const nextStopsSnapshot = recalculateStopEstimates(updated);
+    const updatedStop = nextStopsSnapshot.find((s) => s.id === stopId);
+
     if (isCloudMode) {
-      const updatedStop = nextStopsSnapshot.find((s) => s.id === stopId);
-      if (updatedStop) {
-        void updateStopInDb(stopId, {
-          transitToNext: updatedStop.transitToNext,
+      if (!updatedStop) return;
+      void updateStopInDb(stopId, {
+        transitToNext: updatedStop.transitToNext,
+      })
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+            )
+          );
+          if (nextStopsSnapshot.length > 0) {
+            refreshDriveLegsAsync(tripId, nextStopsSnapshot);
+          }
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not update travel mode',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
         });
-      }
+      return;
     }
+
+    setTrips((prev) =>
+      prev.map((t) =>
+        t.id === tripId ? { ...t, stops: nextStopsSnapshot } : t
+      )
+    );
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
@@ -2520,6 +2635,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     itemId,
     updates
   ) => {
+    if (isCloudMode) {
+      void updateLogisticsInDb(itemId, updates)
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId
+                ? {
+                    ...t,
+                    logistics: t.logistics.map((l) =>
+                      l.id === itemId ? { ...l, ...updates } : l
+                    ),
+                  }
+                : t
+            )
+          );
+          pushToast({
+            type: 'success',
+            title: 'Booking updated',
+            description: updates.title,
+          });
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not update booking',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
     setTrips((prev) =>
       prev.map((t) =>
         t.id === tripId
@@ -2532,9 +2678,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           : t
       )
     );
-    if (isCloudMode) {
-      void updateLogisticsInDb(itemId, updates);
-    }
     pushToast({
       type: 'success',
       title: 'Booking updated',
@@ -2545,6 +2688,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const deleteLogisticsItem = (tripId: string, itemId: string) => {
     const trip = trips.find((t) => t.id === tripId);
     const removed = trip?.logistics.find((l) => l.id === itemId);
+    if (isCloudMode) {
+      void deleteLogisticsInDb(itemId)
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId
+                ? {
+                    ...t,
+                    logistics: t.logistics.filter((l) => l.id !== itemId),
+                  }
+                : t
+            )
+          );
+          if (removed) {
+            pushToast({
+              type: 'info',
+              title: 'Booking removed',
+              description: removed.title,
+            });
+          }
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not remove booking',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
     setTrips((prev) =>
       prev.map((t) =>
         t.id === tripId
@@ -2552,17 +2726,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           : t
       )
     );
-    if (isCloudMode) {
-      void deleteLogisticsInDb(itemId);
-      if (removed) {
-        pushToast({
-          type: 'info',
-          title: 'Booking removed',
-          description: removed.title,
-        });
-      }
-      return;
-    }
     if (removed) {
       pushToast({
         type: 'info',
@@ -2586,6 +2749,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const trip = trips.find((t) => t.id === tripId);
     const current = trip?.checklist.find((c) => c.id === itemId);
     const nextCompleted = current ? !current.completed : true;
+    if (isCloudMode) {
+      void updateChecklistInDb(itemId, { completed: nextCompleted })
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id !== tripId
+                ? t
+                : {
+                    ...t,
+                    checklist: t.checklist.map((item) =>
+                      item.id === itemId
+                        ? { ...item, completed: nextCompleted }
+                        : item
+                    ),
+                  }
+            )
+          );
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not update checklist',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
@@ -2597,9 +2788,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       })
     );
-    if (isCloudMode) {
-      void updateChecklistInDb(itemId, { completed: nextCompleted });
-    }
   };
 
   const addChecklistItem = (
@@ -2615,13 +2803,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       group,
     };
     if (isCloudMode) {
-      void insertChecklistInDb(tripId, payload).then((saved) => {
-        setTrips((prev) =>
-          prev.map((t) =>
-            t.id === tripId ? { ...t, checklist: [...t.checklist, saved] } : t
-          )
-        );
-      });
+      void insertChecklistInDb(tripId, payload)
+        .then((saved) => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId ? { ...t, checklist: [...t.checklist, saved] } : t
+            )
+          );
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not add checklist item',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
       return;
     }
     setTrips((prev) =>
@@ -2644,6 +2841,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const deleteChecklistItem = (tripId: string, itemId: string) => {
     const trip = trips.find((t) => t.id === tripId);
     const removed = trip?.checklist.find((c) => c.id === itemId);
+    if (isCloudMode) {
+      void deleteChecklistInDb(itemId)
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id === tripId
+                ? {
+                    ...t,
+                    checklist: t.checklist.filter((c) => c.id !== itemId),
+                  }
+                : t
+            )
+          );
+          if (removed) {
+            pushToast({
+              type: 'info',
+              title: 'Checklist item deleted',
+              description: removed.label,
+            });
+          }
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not delete checklist item',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
     setTrips((prev) =>
       prev.map((t) =>
         t.id === tripId
@@ -2651,17 +2879,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           : t
       )
     );
-    if (isCloudMode) {
-      void deleteChecklistInDb(itemId);
-      if (removed) {
-        pushToast({
-          type: 'info',
-          title: 'Checklist item deleted',
-          description: removed.label,
-        });
-      }
-      return;
-    }
     if (removed) {
       pushToast({
         type: 'info',
@@ -2686,6 +2903,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     itemId: string,
     assignedTo?: string
   ) => {
+    if (isCloudMode) {
+      void updateChecklistInDb(itemId, { assignedTo })
+        .then(() => {
+          setTrips((prev) =>
+            prev.map((t) =>
+              t.id !== tripId
+                ? t
+                : {
+                    ...t,
+                    checklist: t.checklist.map((item) =>
+                      item.id === itemId ? { ...item, assignedTo } : item
+                    ),
+                  }
+            )
+          );
+        })
+        .catch((err) => {
+          pushToast({
+            type: 'error',
+            title: 'Could not update assignee',
+            description:
+              err instanceof Error ? err.message : 'Permission denied.',
+          });
+        });
+      return;
+    }
     setTrips((prev) =>
       prev.map((t) => {
         if (t.id !== tripId) return t;
@@ -2697,9 +2940,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       })
     );
-    if (isCloudMode) {
-      void updateChecklistInDb(itemId, { assignedTo });
-    }
   };
 
   const markNotificationRead = (id: string) => {

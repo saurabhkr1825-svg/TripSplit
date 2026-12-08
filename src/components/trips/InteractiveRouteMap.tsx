@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -112,6 +112,8 @@ const MapViewportController: React.FC<{
   expanded: boolean;
 }> = ({ stops, activeStop, fitNonce, expanded }) => {
   const map = useMap();
+  const stopsRef = useRef<PinnedStop[]>(stops);
+  stopsRef.current = stops;
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -119,6 +121,82 @@ const MapViewportController: React.FC<{
     }, 150);
     return () => clearTimeout(t);
   }, [expanded, map]);
+
+  useEffect(() => {
+    const container =
+      typeof map.getContainer === 'function' ? map.getContainer() : null;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+
+    let lastWidth = 0;
+    let lastHeight = 0;
+    let rafId: number | null = null;
+
+    const handleDimensions = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) {
+        lastWidth = 0;
+        lastHeight = 0;
+        return;
+      }
+
+      if (
+        Math.abs(width - lastWidth) < 1 &&
+        Math.abs(height - lastHeight) < 1
+      ) {
+        return;
+      }
+
+      const wasHidden = lastWidth === 0 || lastHeight === 0;
+      lastWidth = width;
+      lastHeight = height;
+
+      map.invalidateSize();
+
+      if (wasHidden && stopsRef.current.length > 0) {
+        if (stopsRef.current.length === 1) {
+          map.setView(
+            [stopsRef.current[0].lat, stopsRef.current[0].lng],
+            13,
+            { animate: false }
+          );
+        } else {
+          const bounds = L.latLngBounds(
+            stopsRef.current.map((s) => [s.lat, s.lng])
+          );
+          map.fitBounds(bounds, {
+            padding: [44, 44],
+            maxZoom: 14,
+            animate: false,
+          });
+        }
+      }
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          handleDimensions(width, height);
+        });
+      } else {
+        handleDimensions(width, height);
+      }
+    });
+
+    observer.observe(container);
+
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      observer.disconnect();
+    };
+  }, [map]);
 
   // Fit bounds whenever stops list changes or user clicks "Fit All"
   const boundsKey = stops

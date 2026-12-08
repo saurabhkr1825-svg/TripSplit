@@ -28,7 +28,13 @@ export const BalancesAndSettlements: React.FC<{
     confirmSettlement,
     deleteSettlement,
     showConfirm,
+    isCurrentUserTripAdmin,
   } = useApp();
+  const isAdmin = isCurrentUserTripAdmin(trip);
+  const myMembership = trip.tripMembers?.find(
+    (tm) => tm.memberId === currentUserId
+  );
+  const isActiveMember = !myMembership || myMembership.status === 'active';
   const [simplifiedMode, setSimplifiedMode] = useState(true);
   const [pendingTransfer, setPendingTransfer] =
     useState<SuggestedTransfer | null>(null);
@@ -273,6 +279,13 @@ export const BalancesAndSettlements: React.FC<{
                 const from = getMemberById(members, st.fromMemberId);
                 const to = getMemberById(members, st.toMemberId);
                 const isPending = st.status === 'pending';
+                const canConfirm =
+                  isPending && (isAdmin || st.toMemberId === currentUserId);
+                const canDelete =
+                  isAdmin ||
+                  (isActiveMember &&
+                    (st.createdBy === currentUserId ||
+                      st.fromMemberId === currentUserId));
                 return (
                   <div
                     key={st.id}
@@ -300,7 +313,7 @@ export const BalancesAndSettlements: React.FC<{
                       >
                         {formatCurrency(st.amount, st.currency)}
                       </span>
-                      {isPending && (
+                      {canConfirm && (
                         <button
                           type="button"
                           onClick={() => confirmSettlement(st.id)}
@@ -312,28 +325,30 @@ export const BalancesAndSettlements: React.FC<{
                           Confirm
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          showConfirm({
-                            title: 'Delete settlement?',
-                            description: `Remove ${formatCurrency(
-                              st.amount,
-                              st.currency
-                            )} payment from ${from?.shortName ?? 'member'} to ${
-                              to?.shortName ?? 'member'
-                            }? Group balances will recalculate immediately.`,
-                            confirmLabel: 'Delete',
-                            variant: 'danger',
-                            onConfirm: () => deleteSettlement(st.id),
-                          })
-                        }
-                        aria-label={`Delete settlement from ${from?.shortName ?? 'member'}`}
-                        title="Delete settlement"
-                        className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer transition-colors"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            showConfirm({
+                              title: 'Delete settlement?',
+                              description: `Remove ${formatCurrency(
+                                st.amount,
+                                st.currency
+                              )} payment from ${from?.shortName ?? 'member'} to ${
+                                to?.shortName ?? 'member'
+                              }? Group balances will recalculate immediately.`,
+                              confirmLabel: 'Delete',
+                              variant: 'danger',
+                              onConfirm: () => deleteSettlement(st.id),
+                            })
+                          }
+                          aria-label={`Delete settlement from ${from?.shortName ?? 'member'}`}
+                          title="Delete settlement"
+                          className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -25,6 +26,8 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidth = 'md',
   children,
 }) => {
+  const titleId = useId();
+
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -36,12 +39,12 @@ export const Modal: React.FC<ModalProps> = ({
 
   if (!open) return null;
 
-  return (
+  const modalNode = (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#0F172A]/40"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -52,7 +55,7 @@ export const Modal: React.FC<ModalProps> = ({
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#E2E8F0]">
           <div>
             <h2
-              id="modal-title"
+              id={titleId}
               className="text-lg font-bold text-[#0F172A] tracking-tight"
             >
               {title}
@@ -74,4 +77,8 @@ export const Modal: React.FC<ModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalNode, document.body)
+    : modalNode;
 };

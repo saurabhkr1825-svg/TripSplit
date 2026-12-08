@@ -27,6 +27,7 @@ export const ExpensesPage: React.FC<{
     deleteExpense,
     showConfirm,
     setActiveNav,
+    canCurrentUserEditExpense,
   } = useApp();
 
   const [selectedTripId, setSelectedTripId] = useState<string>(
@@ -221,6 +222,11 @@ export const ExpensesPage: React.FC<{
                   <tbody className="divide-y divide-[#F1F5F9] text-sm">
                     {filteredExpenses.map((exp) => {
                       const payer = getMemberById(members, exp.paidById);
+                      const expTrip =
+                        trips.find((t) => t.id === exp.tripId) ?? activeTrip;
+                      const canEdit = expTrip
+                        ? canCurrentUserEditExpense(expTrip, exp)
+                        : false;
                       return (
                         <tr
                           key={exp.id}
@@ -272,37 +278,41 @@ export const ExpensesPage: React.FC<{
                             )}
                           </td>
                           <td className="py-3.5 px-4 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openQuickExpense({ editingExpense: exp })
-                                }
-                                aria-label={`Edit ${exp.title}`}
-                                className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  showConfirm({
-                                    title: 'Delete expense?',
-                                    description: `Delete "${exp.title}" (${formatCurrency(
-                                      exp.amount,
-                                      exp.currency
-                                    )})?`,
-                                    confirmLabel: 'Delete',
-                                    variant: 'danger',
-                                    onConfirm: () => deleteExpense(exp.id),
-                                  })
-                                }
-                                aria-label={`Delete ${exp.title}`}
-                                className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+                            {canEdit ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openQuickExpense({ editingExpense: exp })
+                                  }
+                                  aria-label={`Edit ${exp.title}`}
+                                  className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    showConfirm({
+                                      title: 'Delete expense?',
+                                      description: `Delete "${exp.title}" (${formatCurrency(
+                                        exp.amount,
+                                        exp.currency
+                                      )})?`,
+                                      confirmLabel: 'Delete',
+                                      variant: 'danger',
+                                      onConfirm: () => deleteExpense(exp.id),
+                                    })
+                                  }
+                                  aria-label={`Delete ${exp.title}`}
+                                  className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#FFF1F2] hover:text-[#E11D48] cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-[#94A3B8]">—</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -316,6 +326,11 @@ export const ExpensesPage: React.FC<{
             <div className="md:hidden space-y-2.5">
               {filteredExpenses.map((exp) => {
                 const payer = getMemberById(members, exp.paidById);
+                const expTrip =
+                  trips.find((t) => t.id === exp.tripId) ?? activeTrip;
+                const canEdit = expTrip
+                  ? canCurrentUserEditExpense(expTrip, exp)
+                  : false;
                 return (
                   <Card key={exp.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
@@ -359,34 +374,36 @@ export const ExpensesPage: React.FC<{
                           <span className="capitalize">{exp.splitType}</span>
                         </span>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openQuickExpense({ editingExpense: exp })
-                          }
-                          aria-label="Edit expense"
-                          className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9]"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            showConfirm({
-                              title: 'Delete expense?',
-                              description: `Delete "${exp.title}"?`,
-                              confirmLabel: 'Delete',
-                              variant: 'danger',
-                              onConfirm: () => deleteExpense(exp.id),
-                            })
-                          }
-                          aria-label="Delete expense"
-                          className="p-1.5 rounded-lg text-[#E11D48] hover:bg-[#FFF1F2]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {canEdit && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openQuickExpense({ editingExpense: exp })
+                            }
+                            aria-label="Edit expense"
+                            className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              showConfirm({
+                                title: 'Delete expense?',
+                                description: `Delete "${exp.title}"?`,
+                                confirmLabel: 'Delete',
+                                variant: 'danger',
+                                onConfirm: () => deleteExpense(exp.id),
+                              })
+                            }
+                            aria-label="Delete expense"
+                            className="p-1.5 rounded-lg text-[#E11D48] hover:bg-[#FFF1F2]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </Card>
                 );
