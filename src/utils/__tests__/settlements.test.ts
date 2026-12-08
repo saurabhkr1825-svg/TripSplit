@@ -514,4 +514,196 @@ describe('late-joiner protection & early-departure handling', () => {
       'late-joiner',
     ]);
   });
+
+  it('treats expenseDate equal to joinedAt as eligible and dates prior as ineligible, keeping post-join balance clean', () => {
+    const members = ['admin', 'late-joiner'];
+    const partialTrip: Pick<Trip, 'memberIds' | 'tripMembers'> = {
+      memberIds: members,
+      tripMembers: [
+        tripFixture.tripMembers![0],
+        tripFixture.tripMembers![2], // joined 2026-07-04T09:00:00Z
+      ],
+    };
+
+    // Day before join (2026-07-03): late-joiner excluded
+    expect(getEligibleParticipantIds(partialTrip, '2026-07-03')).toEqual(['admin']);
+    // Join day itself (2026-07-04): late-joiner IS eligible
+    expect(getEligibleParticipantIds(partialTrip, '2026-07-04')).toEqual([
+      'admin',
+      'late-joiner',
+    ]);
+
+    const preJoinExp = makeExpense({
+      id: 'exp-pre',
+      amount: 1000,
+      currency: 'INR',
+      date: '2026-07-02',
+      paidById: 'admin',
+      splits: computeSplits(1000, getEligibleParticipantIds(partialTrip, '2026-07-02'), 'equal', {}, 2),
+    });
+    const postJoinExp = makeExpense({
+      id: 'exp-post',
+      amount: 400,
+      currency: 'INR',
+      date: '2026-07-04',
+      paidById: 'admin',
+      splits: computeSplits(400, getEligibleParticipantIds(partialTrip, '2026-07-04'), 'equal', {}, 2),
+    });
+
+    const balances = calculateMemberBalances(
+      members,
+      [preJoinExp, postJoinExp],
+      [],
+      'INR'
+    );
+    expect(balances.find((b) => b.memberId === 'late-joiner')?.consumed).toBe(200);
+    expect(balances.find((b) => b.memberId === 'late-joiner')?.netBalance).toBe(-200);
+    expect(balances.find((b) => b.memberId === 'admin')?.netBalance).toBe(200);
+  });
+});
+
+describe('exact splits, invalid inputs, editing/deletion, and complex 5-member graphs', () => {
+  it('handles exact splits with paise-level precision and clamps negative custom values cleanly', () => {
+    const exact = computeSplits(
+      100.01,
+      ['a', 'b', 'c'],
+      'exact',
+      { a: 33.34, b: 33.34, c: 33.33 },
+      2
+    );
+    expect(sumSplitsMinor(exact, 'INR')).toBe(toMinorUnits(100.01, 'INR'));
+
+    const clamped = computeSplits(
+      50,
+      ['a', 'b'],
+      'exact',
+      { a: -20, b: 50 },
+      2
+    );
+    expect(clamped[0].amount).toBe(0);
+    expect(clamped[1].amount).toBe(50);
+
+    // IEEE-754 tricky amounts & 1-paise across 3 participants conserve minor units
+    const onePaise = computeSplits(0.01, ['a', 'b', 'c'], 'equal', {}, 2);
+    expect(onePaise.map((s) => s.amount)).toEqual([0.01, 0, 0]);
+
+    const oddInr = computeSplits(100.07, ['a', 'b', 'c', 'd', 'e', 'f'], 'equal', {}, 2);
+    expect(sumSplitsMinor(oddInr, 'INR')).toBe(10007);
+  });
+
+  it('guards zero, negative, NaN, Infinity, and empty-participant split inputs cleanly', () => {
+    expect(computeSplits(0, ['a', 'b'], 'equal', {})).toEqual([]);
+    expect(computeSplits(-100, ['a', 'b'], 'equal', {})).toEqual([]);
+    expect(computeSplits(Number.NaN, ['a', 'b'], 'equal', {})).toEqual([]);
+    expect(computeSplits(Number.POSITIVE_INFINITY, ['a', 'b'], 'equal', {})).toEqual([]);
+    expect(computeSplits(100, [], 'equal', {})).toEqual([]);
+    expect(allocateMinorUnits(Number.NaN, [1, 1])).toEqual([0, 0]);
+    expect(allocateMinorUnits(-50, [1, 1])).toEqual([0, 0]);
+  });
+
+  it('recalculates balances & simplified transfers cleanly when expenses are edited or deleted', () => {
+    const members = ['A', 'B', 'C'];
+    const initialExpense = makeExpense({
+      id: 'exp-edit-1',
+      amount: 300,
+      currency: 'INR',
+      paidById: 'A',
+      splits: computeSplits(300, members, 'equal', {}, 2),
+    });
+
+    const editedExpense = makeExpense({
+      id: 'exp-edit-1',
+      amount: 450,
+      currency: 'INR',
+      paidById: 'B',
+      splits: computeSplits(450, members, 'equal', {}, 2),
+    });
+
+    const balAfterEdit = calculateMemberBalances(members, [editedExpense], [], 'INR');
+    expect(balAfterEdit.find((b) => b.memberId === 'A')?.netBalance).toBe(-150);
+    expect(balAfterEdit.find((b) => b.memberId === 'B')?.netBalance).toBe(300);
+    expect(balAfterEdit.find((b) => b.memberId === 'C')?.netBalance).toBe(-150);
+    expect(simplifyDebts(balAfterEdit, 'INR')).toEqual([
+      { fromMemberId: 'A', toMemberId: 'B', amount: 150 },
+      { fromMemberId: 'C', toMemberId: 'B', amount: 150 },
+    ]);
+
+    // Deleting the expense removes all balances completely
+    expect(initialExpense.id).toBe(editedExpense.id);
+    const balAfterDelete = calculateMemberBalances(members, [], [], 'INR');
+    expect(balAfterDelete.every((b) => b.netBalance === 0)).toBe(true);
+    expect(simplifyDebts(balAfterDelete, 'INR')).toEqual([]);
+  });
+
+  it('solves 5-member multi-debtor / multi-creditor ledger with partial settlements & JPY 0-decimal rounding', () => {
+    const members = ['m1', 'm2', 'm3', 'm4', 'm5'];
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'jpy-1',
+        amount: 10000,
+        currency: 'JPY',
+        baseCurrency: 'JPY',
+        amountInBase: 10000,
+        paidById: 'm1',
+        splits: computeSplits(10000, members, 'equal', {}, 0),
+      }),
+      makeExpense({
+        id: 'jpy-2',
+        amount: 4555,
+        currency: 'JPY',
+        baseCurrency: 'JPY',
+        amountInBase: 4555,
+        paidById: 'm2',
+        splits: computeSplits(4555, ['m1', 'm2', 'm3'], 'shares', { m1: 1, m2: 2, m3: 1 }, 0),
+      }),
+    ];
+    const partialSettlement: Settlement = {
+      id: 'set-jpy-partial',
+      tripId: 'trip-1',
+      fromMemberId: 'm4',
+      toMemberId: 'm1',
+      amount: 1000,
+      currency: 'JPY',
+      baseCurrency: 'JPY',
+      exchangeRateToBase: 1,
+      amountInBase: 1000,
+      method: 'Cash',
+      date: '2026-12-07',
+      status: 'confirmed',
+    };
+
+    const balances = calculateMemberBalances(members, expenses, [partialSettlement], 'JPY');
+    const netSum = balances.reduce((acc, b) => acc + toMinorUnits(b.netBalance, 'JPY'), 0);
+    expect(netSum).toBe(0);
+
+    const transfers = simplifyDebts(balances, 'JPY');
+    expect(transfers.length).toBeLessThanOrEqual(members.length - 1);
+
+    const clearingSettlements: Settlement[] = [
+      partialSettlement,
+      ...transfers.map((tr, i) => ({
+        id: `clr-${i}`,
+        tripId: 'trip-1',
+        fromMemberId: tr.fromMemberId,
+        toMemberId: tr.toMemberId,
+        amount: tr.amount,
+        currency: 'JPY' as CurrencyCode,
+        baseCurrency: 'JPY' as CurrencyCode,
+        exchangeRateToBase: 1,
+        amountInBase: tr.amount,
+        method: 'Wise' as const,
+        date: '2026-12-08',
+        status: 'confirmed' as const,
+      })),
+    ];
+
+    const settledBalances = calculateMemberBalances(
+      members,
+      expenses,
+      clearingSettlements,
+      'JPY'
+    );
+    expect(settledBalances.every((b) => b.netBalance === 0)).toBe(true);
+    expect(simplifyDebts(settledBalances, 'JPY')).toEqual([]);
+  });
 });

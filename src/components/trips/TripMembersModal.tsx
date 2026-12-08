@@ -15,6 +15,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { formatUserFriendlySupabaseError } from '../../lib/supabase';
 import {
   InviteStatus,
   Trip,
@@ -342,7 +343,18 @@ export const TripMembersModal: React.FC<TripMembersModalProps> = ({
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => void revokeTripInvite(inv.id)}
+                            onClick={() => {
+                              void revokeTripInvite(inv.id).catch((err) => {
+                                pushToast({
+                                  type: 'error',
+                                  title: 'Could not revoke invite',
+                                  description: formatUserFriendlySupabaseError(
+                                    err,
+                                    'Permission denied.'
+                                  ),
+                                });
+                              });
+                            }}
                             className="text-[#E11D48] hover:bg-[#FFF1F2]"
                           >
                             <ShieldOff className="h-3.5 w-3.5" />

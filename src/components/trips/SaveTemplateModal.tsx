@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -126,6 +126,7 @@ export const SaveTemplateModal: React.FC<SaveTemplateModalProps> = ({
   >([]);
   const [stops, setStops] = useState<DraftStop[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
 
   // Stop editor sub-form
@@ -151,8 +152,21 @@ export const SaveTemplateModal: React.FC<SaveTemplateModalProps> = ({
     null
   );
 
+  const wasOpenRef = useRef(false);
+  const lastTargetKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      lastTargetKeyRef.current = null;
+      return;
+    }
+    const targetKey = editingTemplate?.id ?? sourceTrip?.id ?? '__new__';
+    if (wasOpenRef.current && lastTargetKeyRef.current === targetKey) {
+      return;
+    }
+    wasOpenRef.current = true;
+    lastTargetKeyRef.current = targetKey;
 
     let draft: TripTemplateDraft;
     if (editingTemplate) {
@@ -217,6 +231,7 @@ export const SaveTemplateModal: React.FC<SaveTemplateModalProps> = ({
     setStopError('');
     setError('');
     setSubmitting(false);
+    submittingRef.current = false;
     setPreviewDay('all');
     setPreviewActiveStopId(null);
   }, [open, sourceTrip, editingTemplate, preferredCurrency]);
@@ -491,12 +506,14 @@ export const SaveTemplateModal: React.FC<SaveTemplateModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || submitting) return;
     const validationErr = validateTemplateDraft(normalizedDraft);
     if (validationErr) {
       setError(validationErr);
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     try {
@@ -512,6 +529,7 @@ export const SaveTemplateModal: React.FC<SaveTemplateModalProps> = ({
           : 'Failed to save template. Please try again.'
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

@@ -15,13 +15,12 @@ import {
   getCurrencySymbol,
 } from '../../utils/currency';
 import { generateTripDays, isEndDateBeforeStartDate } from '../../utils/dates';
+import { reverseGeocodeCoords } from '../../utils/geo';
 import {
-  estimateStraightLineRoute,
-  formatDistanceKm,
-  formatDurationMinutes,
-  hasValidCoordinates,
-  reverseGeocodeCoords,
-} from '../../utils/geo';
+  applyStopReorder,
+  applyStopTravelModeUpdate,
+  normalizeDraftItineraryStops,
+} from '../../utils/itinerary';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
@@ -29,59 +28,6 @@ import { AddStopModal } from './AddStopModal';
 import { InteractiveRouteMap } from './InteractiveRouteMap';
 import { ItineraryTimeline } from './ItineraryTimeline';
 import { MapStopFormCard } from './MapStopFormCard';
-
-function normalizeDraftStops(
-  stops: ItineraryStop[],
-  maxDayIndex: number
-): ItineraryStop[] {
-  const clamped = stops.map((s) => ({
-    ...s,
-    dayIndex: Math.min(Math.max(0, s.dayIndex), Math.max(0, maxDayIndex)),
-  }));
-  const byDay = new Map<number, ItineraryStop[]>();
-  clamped.forEach((s) => {
-    const arr = byDay.get(s.dayIndex) ?? [];
-    arr.push(s);
-    byDay.set(s.dayIndex, arr);
-  });
-
-  const normalized: ItineraryStop[] = [];
-  Array.from(byDay.keys())
-    .sort((a, b) => a - b)
-    .forEach((dayIdx) => {
-      const list = (byDay.get(dayIdx) ?? []).sort((a, b) => a.order - b.order);
-      list.forEach((st, idx) => {
-        const nextStop = list[idx + 1];
-        let transitToNext = st.transitToNext;
-        if (
-          nextStop &&
-          hasValidCoordinates(st) &&
-          hasValidCoordinates(nextStop) &&
-          transitToNext?.mode
-        ) {
-          const est = estimateStraightLineRoute(
-            { lat: st.lat, lng: st.lng },
-            { lat: nextStop.lat, lng: nextStop.lng },
-            transitToNext.mode
-          );
-          transitToNext = {
-            ...transitToNext,
-            distanceLabel: formatDistanceKm(est.distanceKm),
-            durationLabel: formatDurationMinutes(est.durationMin),
-            isEstimate: true,
-            source: 'straight-line',
-          };
-        }
-        normalized.push({
-          ...st,
-          order: idx,
-          transitToNext,
-        });
-      });
-    });
-
-  return normalized;
-}
 
 export const CreateTripModal: React.FC = () => {
   const {
@@ -202,7 +148,7 @@ export const CreateTripModal: React.FC = () => {
   }, [startDate, endDate]);
 
   const normalizedDraftStops = useMemo(
-    () => normalizeDraftStops(draftStops, Math.max(0, draftDays.length - 1)),
+    () => normalizeDraftItineraryStops(draftStops, Math.max(0, draftDays.length - 1)),
     [draftStops, draftDays.length]
   );
 
@@ -273,26 +219,7 @@ export const CreateTripModal: React.FC = () => {
   };
 
   const handleMoveDraftStop = (stopId: string, direction: 'up' | 'down') => {
-    setDraftStops((prev) => {
-      const target = prev.find((s) => s.id === stopId);
-      if (!target) return prev;
-      const dayList = prev
-        .filter((s) => s.dayIndex === target.dayIndex)
-        .sort((a, b) => a.order - b.order);
-      const idx = dayList.findIndex((s) => s.id === stopId);
-      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (idx < 0 || swapIdx < 0 || swapIdx >= dayList.length) return prev;
-      const nextDayList = [...dayList];
-      [nextDayList[idx], nextDayList[swapIdx]] = [
-        nextDayList[swapIdx],
-        nextDayList[idx],
-      ];
-      const orderMap = new Map<string, number>();
-      nextDayList.forEach((st, i) => orderMap.set(st.id, i));
-      return prev.map((s) =>
-        orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
-      );
-    });
+    setDraftStops((prev) => applyStopReorder(prev, stopId, direction)?.nextStops ?? prev);
   };
 
   const handleMoveDraftStopToDay = (stopId: string, newDayIndex: number) => {
@@ -313,23 +240,8 @@ export const CreateTripModal: React.FC = () => {
   };
 
   const handleChangeDraftTravelMode = (stopId: string, mode: TravelMode) => {
-    setDraftStops((prev) =>
-      prev.map((s) =>
-        s.id === stopId
-          ? {
-              ...s,
-              transitToNext: {
-                ...(s.transitToNext ?? {
-                  durationLabel: '~20 min',
-                  distanceLabel: '~4.0 km',
-                  isEstimate: true,
-                  source: 'straight-line',
-                }),
-                mode,
-              },
-            }
-          : s
-      )
+    setDraftStops(
+      (prev) => applyStopTravelModeUpdate(prev, stopId, mode)?.nextStops ?? prev
     );
   };
 

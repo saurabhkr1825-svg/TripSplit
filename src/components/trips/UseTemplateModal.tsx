@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Calendar, CopyPlus, ShieldCheck, UserPlus } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CurrencyCode, TripTemplate } from '../../types';
@@ -37,6 +37,7 @@ export const UseTemplateModal: React.FC<UseTemplateModalProps> = ({
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [inviteAfterCreate, setInviteAfterCreate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -65,6 +66,7 @@ export const UseTemplateModal: React.FC<UseTemplateModalProps> = ({
     );
     setInviteAfterCreate(!isDemoMode);
     setSubmitting(false);
+    submittingRef.current = false;
     setError('');
   }, [open, template, preferredCurrency, isDemoMode, members, currentUserId]);
 
@@ -100,6 +102,7 @@ export const UseTemplateModal: React.FC<UseTemplateModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || submitting) return;
     if (!title.trim()) {
       setError('New trip name is required.');
       return;
@@ -112,6 +115,7 @@ export const UseTemplateModal: React.FC<UseTemplateModalProps> = ({
     const parsedBudget =
       budgetStr.trim() === '' ? null : Math.max(0, Number(budgetStr) || 0);
 
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     try {
@@ -140,6 +144,7 @@ export const UseTemplateModal: React.FC<UseTemplateModalProps> = ({
           : 'Unable to create trip from template.'
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

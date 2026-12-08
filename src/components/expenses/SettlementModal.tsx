@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CurrencyCode, Settlement, SettlementStatus } from '../../types';
-import { formatCurrency, getCurrencyDecimals } from '../../utils/currency';
+import {
+  formatCurrency,
+  getCurrencyDecimals,
+  toMinorUnits,
+} from '../../utils/currency';
 import { getMemberById } from '../../utils/settlements';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
@@ -58,13 +62,23 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
   const fromMember = getMemberById(members, fromMemberId);
   const toMember = getMemberById(members, toMemberId);
-  const amount = parseFloat(amountStr) || 0;
+  const amount = parseFloat(amountStr);
+  const amountMinor = Number.isFinite(amount)
+    ? toMinorUnits(amount, currency)
+    : 0;
+  const suggestedMinor = toMinorUnits(suggestedAmount, currency);
+  const isExcessiveAmount =
+    suggestedMinor > 0 && amountMinor > suggestedMinor;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingRef.current || submitting) return;
-    if (amount <= 0) {
-      setError('Enter a settlement amount greater than 0.');
+    if (fromMemberId === toMemberId) {
+      setError('Payer and recipient must be different trip members.');
+      return;
+    }
+    if (!Number.isFinite(amount) || amountMinor <= 0) {
+      setError('Enter a valid settlement amount greater than 0.');
       return;
     }
     const payload = {
@@ -129,7 +143,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
           <div className="flex flex-col items-center">
             <ArrowRight className="h-4 w-4 text-[#3B5BDB]" />
             <span className="text-[11px] font-bold text-[#3B5BDB] tabular-nums">
-              {formatCurrency(amount, currency)}
+              {formatCurrency(amountMinor > 0 ? amount : 0, currency)}
             </span>
           </div>
 
@@ -157,9 +171,18 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
             step={getCurrencyDecimals(currency) === 0 ? '1' : '0.01'}
             min={getCurrencyDecimals(currency) === 0 ? '1' : '0.01'}
             value={amountStr}
-            onChange={(e) => setAmountStr(e.target.value)}
+            onChange={(e) => {
+              setAmountStr(e.target.value);
+              setError('');
+            }}
             className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]"
           />
+          {isExcessiveAmount && (
+            <p className="text-[11px] font-medium text-[#D97706] mt-1">
+              Note: This exceeds the suggested settlement of{' '}
+              {formatCurrency(suggestedAmount, currency)}.
+            </p>
+          )}
         </div>
 
         <div>
@@ -246,7 +269,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
           <Button
             type="submit"
             variant="primary"
-            disabled={amount <= 0 || submitting}
+            disabled={amountMinor <= 0 || fromMemberId === toMemberId || submitting}
           >
             {submitting ? 'Recording...' : 'Confirm Settlement'}
           </Button>

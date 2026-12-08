@@ -38,11 +38,11 @@ export interface SuggestedTransfer {
  */
 export function allocateMinorUnits(totalMinor: number, weights: number[]): number[] {
   if (weights.length === 0) return [];
-  if (totalMinor <= 0) return weights.map(() => 0);
+  if (!Number.isFinite(totalMinor) || totalMinor <= 0) return weights.map(() => 0);
 
   const sanitized = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
   const totalWeight = sanitized.reduce((acc, w) => acc + w, 0);
-  if (totalWeight <= 0) return weights.map(() => 0);
+  if (!Number.isFinite(totalWeight) || totalWeight <= 0) return weights.map(() => 0);
 
   const quotas = sanitized.map((w) => (totalMinor * w) / totalWeight);
   const floors = quotas.map((q) => Math.floor(q + 1e-12));
@@ -355,7 +355,7 @@ export function computeSplits(
   decimals = 2
 ): { memberId: string; amount: number; rawValue?: number }[] {
   const totalMinor = toMinorUnits(totalAmount, decimals);
-  if (participantIds.length === 0 || totalMinor <= 0) return [];
+  if (participantIds.length === 0 || !Number.isFinite(totalMinor) || totalMinor <= 0) return [];
 
   if (splitType === 'equal') {
     const allocated = allocateMinorUnits(

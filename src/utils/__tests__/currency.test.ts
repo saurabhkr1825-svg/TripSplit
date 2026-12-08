@@ -195,4 +195,11 @@ describe('currency utilities & minor units', () => {
     expect(toMinorUnits(m1Bal.netBalance + m2Bal.netBalance, 'INR')).toBe(0);
     expect(m1Bal.netBalance).toBeGreaterThan(0);
   });
+
+  it('guards non-finite amounts safely without propagating NaN or negative zero', () => {
+    expect(toMinorUnits(Number.NaN, 'INR')).toBe(0);
+    expect(toMinorUnits(Number.POSITIVE_INFINITY, 'USD')).toBe(0);
+    expect(toMinorUnits(-0, 'USD')).toBe(0);
+    expect(formatCurrency(Number.NaN, 'USD')).toBe('$0.00');
+  });
 });

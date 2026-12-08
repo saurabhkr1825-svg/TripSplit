@@ -31,12 +31,14 @@ export function toMinorUnits(
   amount: number,
   currencyOrDecimals: CurrencyCode | number = 2
 ): number {
+  if (!Number.isFinite(amount)) return 0;
   const decimals =
     typeof currencyOrDecimals === 'number'
       ? currencyOrDecimals
       : getCurrencyDecimals(currencyOrDecimals);
   const factor = Math.pow(10, decimals);
-  return Math.round((amount + Number.EPSILON) * factor);
+  const minor = Math.round((amount + Number.EPSILON) * factor);
+  return Object.is(minor, -0) ? 0 : minor;
 }
 
 /**
@@ -138,25 +140,31 @@ export function resolveSnapshotBaseAmount(record: {
   return null;
 }
 
+interface MonetarySnapshotRecord {
+  amount: number;
+  currency: CurrencyCode;
+  baseCurrency?: CurrencyCode;
+  exchangeRateToBase?: number;
+  amountInBase?: number;
+}
+
 /**
- * Converts an expense to `targetCurrency`, honoring any stored FX snapshot
- * (`exchangeRateToBase` / `amountInBase`) to `baseCurrency` before converting further.
+ * Converts an expense or settlement record to `targetCurrency`, honoring any
+ * stored FX snapshot (`exchangeRateToBase` / `amountInBase`) to `baseCurrency`
+ * before converting further.
  */
-export function getExpenseAmountInCurrency(
-  expense: Pick<
-    Expense,
-    'amount' | 'currency' | 'baseCurrency' | 'exchangeRateToBase'
-  > & { amountInBase?: number },
+function getMonetaryAmountInCurrency(
+  record: MonetarySnapshotRecord,
   targetCurrency: CurrencyCode
 ): number {
-  if (expense.currency === targetCurrency) {
+  if (record.currency === targetCurrency) {
     return fromMinorUnits(
-      toMinorUnits(expense.amount, targetCurrency),
+      toMinorUnits(record.amount, targetCurrency),
       targetCurrency
     );
   }
 
-  const snapshot = resolveSnapshotBaseAmount(expense);
+  const snapshot = resolveSnapshotBaseAmount(record);
   if (snapshot) {
     if (snapshot.baseCurrency === targetCurrency) {
       return snapshot.amountInBase;
@@ -168,21 +176,21 @@ export function getExpenseAmountInCurrency(
     );
   }
 
-  // Fallback for legacy expenses where baseCurrency was omitted but amountInBase
-  // was recorded for a non-USD trip base currency matching targetCurrency:
-  // only use amountInBase directly if currency !== targetCurrency and amountInBase differs from raw amount.
-  if (
-    typeof expense.amountInBase === 'number' &&
-    Number.isFinite(expense.amountInBase) &&
-    expense.amountInBase !== expense.amount &&
-    !expense.baseCurrency
-  ) {
-    // Check if amountInBase aligns closer to targetCurrency than re-converting
-    // only when explicitly marked; otherwise safely fall back to live conversion
-    // so multi-trip global USD views don't treat EUR amountInBase as USD!
-  }
+  return convertCurrency(record.amount, record.currency, targetCurrency);
+}
 
-  return convertCurrency(expense.amount, expense.currency, targetCurrency);
+/**
+ * Converts an expense to `targetCurrency`, honoring any stored FX snapshot
+ * (`exchangeRateToBase` / `amountInBase`) to `baseCurrency` before converting further.
+ */
+export function getExpenseAmountInCurrency(
+  expense: Pick<
+    Expense,
+    'amount' | 'currency' | 'baseCurrency' | 'exchangeRateToBase'
+  > & { amountInBase?: number },
+  targetCurrency: CurrencyCode
+): number {
+  return getMonetaryAmountInCurrency(expense, targetCurrency);
 }
 
 /**
@@ -195,26 +203,40 @@ export function getSettlementAmountInCurrency(
   >,
   targetCurrency: CurrencyCode
 ): number {
-  if (settlement.currency === targetCurrency) {
-    return fromMinorUnits(
-      toMinorUnits(settlement.amount, targetCurrency),
-      targetCurrency
-    );
+  return getMonetaryAmountInCurrency(settlement, targetCurrency);
+}
+
+function rebaseMonetaryRecord<T extends MonetarySnapshotRecord>(
+  record: T,
+  previousBase: CurrencyCode,
+  nextBase: CurrencyCode
+): T {
+  if (record.baseCurrency === nextBase) {
+    return record;
   }
 
-  const snapshot = resolveSnapshotBaseAmount(settlement);
-  if (snapshot) {
-    if (snapshot.baseCurrency === targetCurrency) {
-      return snapshot.amountInBase;
-    }
-    return convertCurrency(
-      snapshot.amountInBase,
-      snapshot.baseCurrency,
-      targetCurrency
-    );
+  if (record.currency === nextBase) {
+    return {
+      ...record,
+      baseCurrency: nextBase,
+      exchangeRateToBase: 1,
+      amountInBase: fromMinorUnits(toMinorUnits(record.amount, nextBase), nextBase),
+    };
   }
 
-  return convertCurrency(settlement.amount, settlement.currency, targetCurrency);
+  const prevInOldBase = getMonetaryAmountInCurrency(record, previousBase);
+  const amountInBase = convertCurrency(prevInOldBase, previousBase, nextBase);
+  const effectiveRate =
+    record.amount > 0
+      ? Number((amountInBase / record.amount).toFixed(6))
+      : getExchangeRate(record.currency, nextBase);
+
+  return {
+    ...record,
+    baseCurrency: nextBase,
+    exchangeRateToBase: effectiveRate,
+    amountInBase,
+  };
 }
 
 /**
@@ -227,32 +249,7 @@ export function rebaseExpenseCurrency(
   previousBase: CurrencyCode,
   nextBase: CurrencyCode
 ): Expense {
-  if (expense.baseCurrency === nextBase) {
-    return expense;
-  }
-
-  if (expense.currency === nextBase) {
-    return {
-      ...expense,
-      baseCurrency: nextBase,
-      exchangeRateToBase: 1,
-      amountInBase: fromMinorUnits(toMinorUnits(expense.amount, nextBase), nextBase),
-    };
-  }
-
-  const prevInOldBase = getExpenseAmountInCurrency(expense, previousBase);
-  const amountInBase = convertCurrency(prevInOldBase, previousBase, nextBase);
-  const effectiveRate =
-    expense.amount > 0
-      ? Number((amountInBase / expense.amount).toFixed(6))
-      : getExchangeRate(expense.currency, nextBase);
-
-  return {
-    ...expense,
-    baseCurrency: nextBase,
-    exchangeRateToBase: effectiveRate,
-    amountInBase,
-  };
+  return rebaseMonetaryRecord(expense, previousBase, nextBase);
 }
 
 /**
@@ -264,35 +261,7 @@ export function rebaseSettlementCurrency(
   previousBase: CurrencyCode,
   nextBase: CurrencyCode
 ): Settlement {
-  if (settlement.baseCurrency === nextBase) {
-    return settlement;
-  }
-
-  if (settlement.currency === nextBase) {
-    return {
-      ...settlement,
-      baseCurrency: nextBase,
-      exchangeRateToBase: 1,
-      amountInBase: fromMinorUnits(
-        toMinorUnits(settlement.amount, nextBase),
-        nextBase
-      ),
-    };
-  }
-
-  const prevInOldBase = getSettlementAmountInCurrency(settlement, previousBase);
-  const amountInBase = convertCurrency(prevInOldBase, previousBase, nextBase);
-  const effectiveRate =
-    settlement.amount > 0
-      ? Number((amountInBase / settlement.amount).toFixed(6))
-      : getExchangeRate(settlement.currency, nextBase);
-
-  return {
-    ...settlement,
-    baseCurrency: nextBase,
-    exchangeRateToBase: effectiveRate,
-    amountInBase,
-  };
+  return rebaseMonetaryRecord(settlement, previousBase, nextBase);
 }
 
 export function formatCurrency(

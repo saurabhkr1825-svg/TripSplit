@@ -50,7 +50,7 @@ export const BalancesAndSettlements: React.FC<{
   );
 
   const transfers = simplifiedMode
-    ? simplifyDebts(balances)
+    ? simplifyDebts(balances, trip.baseCurrency)
     : calculateDirectDebts(
         trip.memberIds,
         tripExpenses,

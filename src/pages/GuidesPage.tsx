@@ -16,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { formatUserFriendlySupabaseError } from '../lib/supabase';
 import { CurrencyCode, Trip, TripTemplate } from '../types';
 import { convertCurrency, formatCurrency } from '../utils/currency';
 import { generateTripDays } from '../utils/dates';
@@ -583,7 +584,18 @@ export const GuidesPage: React.FC = () => {
                               description: `Delete "${tpl.name}"? Trips previously created from this template will not be affected.`,
                               confirmLabel: 'Delete Template',
                               variant: 'danger',
-                              onConfirm: () => void deleteCustomTemplate(tpl.id),
+                              onConfirm: () => {
+                                void deleteCustomTemplate(tpl.id).catch((err) => {
+                                  pushToast({
+                                    type: 'error',
+                                    title: 'Could not delete template',
+                                    description: formatUserFriendlySupabaseError(
+                                      err,
+                                      'Permission denied.'
+                                    ),
+                                  });
+                                });
+                              },
                             })
                           }
                           className="text-[#E11D48] hover:bg-[#FFF1F2] hover:border-[#FECDD3]"

@@ -23,7 +23,6 @@ import {
   Trip,
   TripInvite,
   TripInvitePreview,
-  TripMember,
   TripMemberRole,
   TripMemberStatus,
   TripTemplate,
@@ -49,11 +48,18 @@ import { generateTripDays } from '../utils/dates';
 import { generateSecureInviteCode, getInviteStatus } from '../utils/invites';
 import {
   computeRouteLeg,
-  estimateStraightLineRoute,
   hasValidCoordinates,
   migrateStopsWithSeedGeo,
   transitSegmentFromRoute,
 } from '../utils/geo';
+import {
+  applyStopRemoval,
+  applyStopReorder,
+  applyStopTravelModeUpdate,
+  applyStopUpdate,
+  ensureTripMembers,
+  recalculateStopEstimates,
+} from '../utils/itinerary';
 import {
   formatUserFriendlySupabaseError,
   getSupabaseClient,
@@ -172,27 +178,6 @@ function pathnameFromNav(nav: NavSection): string {
     default:
       return `/${nav}`;
   }
-}
-
-function ensureTripMembers(trip: Trip): Trip {
-  if (trip.tripMembers && trip.tripMembers.length > 0) {
-    return trip;
-  }
-  const adminId = trip.createdBy ?? trip.memberIds[0] ?? 'm1';
-  const memberships: TripMember[] = trip.memberIds.map((memberId) => ({
-    id: `tm-${trip.id}-${memberId}`,
-    tripId: trip.id,
-    memberId,
-    role: memberId === adminId ? 'admin' : 'member',
-    status: 'active',
-    joinedAt: `${trip.startDate}T00:00:00Z`,
-    leftAt: null,
-  }));
-  return {
-    ...trip,
-    createdBy: adminId,
-    tripMembers: memberships,
-  };
 }
 
 export interface ConfirmState {
@@ -573,10 +558,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ) ?? [];
         setHasPendingLocalMigration(unmigrated.length > 0);
       } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Unable to load your workspace. Please try refreshing.';
+        const message = formatUserFriendlySupabaseError(
+          err,
+          'Unable to load your workspace. Please try refreshing.'
+        );
         setWorkspaceError(message);
         pushToast({
           type: 'error',
@@ -992,15 +977,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setCreateTripModalOpenState(open);
   };
 
-  const openTripModal = (trip?: Trip | null) => {
+  const openTripModal = useCallback((trip?: Trip | null) => {
     setEditingTrip(trip ?? null);
     setCreateTripModalOpenState(true);
-  };
+  }, []);
 
-  const closeTripModal = () => {
+  const closeTripModal = useCallback(() => {
     setCreateTripModalOpenState(false);
     setEditingTrip(null);
-  };
+  }, []);
+
+  const openInviteModal = useCallback((tripId: string) => {
+    setInviteModalTripId(tripId);
+  }, []);
+
+  const closeInviteModal = useCallback(() => {
+    setInviteModalTripId(null);
+  }, []);
+
+  const openSaveAsTemplateModal = useCallback((trip: Trip) => {
+    setSaveAsTemplateTrip(trip);
+  }, []);
+
+  const closeSaveAsTemplateModal = useCallback(() => {
+    setSaveAsTemplateTrip(null);
+  }, []);
 
   const switchCurrentUser = (memberId: string) => {
     if (!isDemoMode) return;
@@ -1024,19 +1025,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
-  const closeQuickExpense = () => {
+  const closeQuickExpense = useCallback(() => {
     setQuickExpenseModal({ open: false, editingExpense: null });
+  }, []);
+
+  const appendLocalActivity = (
+    tripId: string,
+    actorId: string,
+    type: ActivityItem['type'],
+    message: string,
+    amount?: number,
+    currency?: CurrencyCode
+  ) => {
+    setActivities((prev) => [
+      {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        tripId,
+        actorId,
+        type,
+        message,
+        timestamp: 'Just now',
+        amount,
+        currency,
+      },
+      ...prev,
+    ]);
+  };
+
+  const safeLogActivityInDb = async (
+    tripId: string,
+    actorId: string,
+    type: ActivityItem['type'],
+    message: string,
+    amount?: number,
+    currency?: CurrencyCode
+  ): Promise<void> => {
+    try {
+      await logActivityInDb(tripId, actorId, type, message, amount, currency);
+    } catch {
+      // Activity log insertion is non-fatal once the primary write has succeeded
+    }
   };
 
   const addOrUpdateExpense: AppContextValue['addOrUpdateExpense'] = async (
     payload,
     editingId
   ) => {
+    if (
+      !Number.isFinite(payload.amount) ||
+      payload.amount <= 0 ||
+      payload.splits.length === 0
+    ) {
+      pushToast({
+        type: 'error',
+        title: 'Invalid expense details',
+        description:
+          'Enter a positive expense amount and include at least one participant.',
+      });
+      return false;
+    }
+
     const trip = trips.find((t) => t.id === payload.tripId);
     const resolvedBaseCurrency =
       payload.baseCurrency ?? trip?.baseCurrency ?? 'USD';
     const resolvedRate =
-      payload.exchangeRateToBase && payload.exchangeRateToBase > 0
+      payload.exchangeRateToBase &&
+      Number.isFinite(payload.exchangeRateToBase) &&
+      payload.exchangeRateToBase > 0
         ? payload.exchangeRateToBase
         : getExchangeRate(payload.currency, resolvedBaseCurrency);
     const resolvedAmountInBase =
@@ -1095,18 +1150,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           setExpenses((prev) =>
             prev.some((e) => e.id === saved.id) ? prev : [saved, ...prev]
           );
-          try {
-            await logActivityInDb(
-              normalizedPayload.tripId,
-              normalizedPayload.paidById,
-              'expense',
-              `added "${normalizedPayload.title}"`,
-              normalizedPayload.amount,
-              normalizedPayload.currency
-            );
-          } catch {
-            // Non-fatal once expense is persisted
-          }
+          await safeLogActivityInDb(
+            normalizedPayload.tripId,
+            normalizedPayload.paidById,
+            'expense',
+            `added "${normalizedPayload.title}"`,
+            normalizedPayload.amount,
+            normalizedPayload.currency
+          );
           void loadCloudWorkspace(authUserId);
           pushToast({
             type: 'success',
@@ -1152,19 +1203,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         createdAt: new Date().toISOString(),
       };
       setExpenses((prev) => [newExpense, ...prev]);
-      setActivities((prev) => [
-        {
-          id: `act-${Date.now()}`,
-          tripId: normalizedPayload.tripId,
-          actorId: normalizedPayload.paidById,
-          type: 'expense',
-          message: `added "${normalizedPayload.title}"`,
-          timestamp: 'Just now',
-          amount: normalizedPayload.amount,
-          currency: normalizedPayload.currency,
-        },
-        ...prev,
-      ]);
+      appendLocalActivity(
+        normalizedPayload.tripId,
+        normalizedPayload.paidById,
+        'expense',
+        `added "${normalizedPayload.title}"`,
+        normalizedPayload.amount,
+        normalizedPayload.currency
+      );
       pushToast({
         type: 'success',
         title: 'Expense added',
@@ -1195,7 +1241,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not delete expense',
-            description: err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -1214,11 +1263,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const addSettlement: AppContextValue['addSettlement'] = async (payload) => {
+    if (
+      !Number.isFinite(payload.amount) ||
+      payload.amount <= 0 ||
+      !payload.fromMemberId ||
+      !payload.toMemberId ||
+      payload.fromMemberId === payload.toMemberId
+    ) {
+      pushToast({
+        type: 'error',
+        title: 'Invalid settlement details',
+        description:
+          'Enter a positive settlement amount between two distinct trip members.',
+      });
+      return false;
+    }
+
     const trip = trips.find((t) => t.id === payload.tripId);
     const resolvedBaseCurrency =
       payload.baseCurrency ?? trip?.baseCurrency ?? payload.currency;
     const resolvedRate =
-      payload.exchangeRateToBase && payload.exchangeRateToBase > 0
+      payload.exchangeRateToBase &&
+      Number.isFinite(payload.exchangeRateToBase) &&
+      payload.exchangeRateToBase > 0
         ? payload.exchangeRateToBase
         : getExchangeRate(payload.currency, resolvedBaseCurrency);
     const resolvedAmountInBase =
@@ -1258,25 +1325,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setSettlements((prev) =>
           prev.some((s) => s.id === saved.id) ? prev : [saved, ...prev]
         );
-        try {
-          await logActivityInDb(
-            payload.tripId,
-            payload.fromMemberId,
-            'settlement',
-            status === 'pending'
-              ? `recorded a pending payment of ${formatCurrency(
-                  payload.amount,
-                  payload.currency
-                )} to ${toMember?.shortName ?? 'member'} via ${payload.method}`
-              : `settled ${formatCurrency(payload.amount, payload.currency)} with ${
-                  toMember?.shortName ?? 'member'
-                } via ${payload.method}`,
-            payload.amount,
-            payload.currency
-          );
-        } catch {
-          // Non-fatal once settlement is persisted
-        }
+        await safeLogActivityInDb(
+          payload.tripId,
+          payload.fromMemberId,
+          'settlement',
+          status === 'pending'
+            ? `recorded a pending payment of ${formatCurrency(
+                payload.amount,
+                payload.currency
+              )} to ${toMember?.shortName ?? 'member'} via ${payload.method}`
+            : `settled ${formatCurrency(payload.amount, payload.currency)} with ${
+                toMember?.shortName ?? 'member'
+              } via ${payload.method}`,
+          payload.amount,
+          payload.currency
+        );
         void loadCloudWorkspace(authUserId);
         pushToast({
           type: status === 'pending' ? 'info' : 'success',
@@ -1308,27 +1371,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
     setSettlements((prev) => [newSettlement, ...prev]);
     const toMember = members.find((m) => m.id === payload.toMemberId);
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        tripId: payload.tripId,
-        actorId: payload.fromMemberId,
-        type: 'settlement',
-        message:
-          status === 'pending'
-            ? `recorded a pending payment of ${formatCurrency(
-                payload.amount,
-                payload.currency
-              )} to ${toMember?.shortName ?? 'member'} via ${payload.method}`
-            : `settled ${formatCurrency(payload.amount, payload.currency)} with ${
-                toMember?.shortName ?? 'member'
-              } via ${payload.method}`,
-        timestamp: 'Just now',
-        amount: payload.amount,
-        currency: payload.currency,
-      },
-      ...prev,
-    ]);
+    appendLocalActivity(
+      payload.tripId,
+      payload.fromMemberId,
+      'settlement',
+      status === 'pending'
+        ? `recorded a pending payment of ${formatCurrency(
+            payload.amount,
+            payload.currency
+          )} to ${toMember?.shortName ?? 'member'} via ${payload.method}`
+        : `settled ${formatCurrency(payload.amount, payload.currency)} with ${
+            toMember?.shortName ?? 'member'
+          } via ${payload.method}`,
+      payload.amount,
+      payload.currency
+    );
     pushToast({
       type: status === 'pending' ? 'info' : 'success',
       title:
@@ -1361,7 +1418,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 : s
             )
           );
-          await logActivityInDb(
+          await safeLogActivityInDb(
             target.tripId,
             authUserId,
             'settlement',
@@ -1382,7 +1439,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Cannot confirm settlement',
-            description: err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -1402,24 +1462,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     );
     const fromMember = members.find((m) => m.id === target.fromMemberId);
     const toMember = members.find((m) => m.id === target.toMemberId);
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        tripId: target.tripId,
-        actorId: currentUserId,
-        type: 'settlement',
-        message: `confirmed ${formatCurrency(
-          target.amount,
-          target.currency
-        )} settlement from ${fromMember?.shortName ?? 'member'} to ${
-          toMember?.shortName ?? 'member'
-        }`,
-        timestamp: 'Just now',
-        amount: target.amount,
-        currency: target.currency,
-      },
-      ...prev,
-    ]);
+    appendLocalActivity(
+      target.tripId,
+      currentUserId,
+      'settlement',
+      `confirmed ${formatCurrency(
+        target.amount,
+        target.currency
+      )} settlement from ${fromMember?.shortName ?? 'member'} to ${
+        toMember?.shortName ?? 'member'
+      }`,
+      target.amount,
+      target.currency
+    );
     pushToast({
       type: 'success',
       title: 'Settlement confirmed',
@@ -1450,7 +1505,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not remove settlement',
-            description: err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -1523,17 +1581,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       createdBy: trip.createdBy ?? currentUserId,
     });
     setTrips((prev) => [hydrated, ...prev]);
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        tripId: hydrated.id,
-        actorId: currentUserId,
-        type: 'itinerary',
-        message: `created new trip "${hydrated.title}"`,
-        timestamp: 'Just now',
-      },
-      ...prev,
-    ]);
+    appendLocalActivity(
+      hydrated.id,
+      currentUserId,
+      'itinerary',
+      `created new trip "${hydrated.title}"`
+    );
     pushToast({
       type: 'success',
       title: 'Trip created',
@@ -1631,16 +1684,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             ),
           ]);
         }
-        try {
-          await logActivityInDb(
-            tripId,
-            authUserId,
-            'itinerary',
-            `updated trip details for "${updates.title ?? existing.title}"`
-          );
-        } catch {
-          // Non-fatal once trip is updated
-        }
+        await safeLogActivityInDb(
+          tripId,
+          authUserId,
+          'itinerary',
+          `updated trip details for "${updates.title ?? existing.title}"`
+        );
         await loadCloudWorkspace(authUserId);
         pushToast({
           type: 'success',
@@ -1687,17 +1736,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     }
 
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        tripId,
-        actorId: currentUserId,
-        type: 'itinerary',
-        message: `updated trip details for "${updates.title ?? existing.title}"`,
-        timestamp: 'Just now',
-      },
-      ...prev,
-    ]);
+    appendLocalActivity(
+      tripId,
+      currentUserId,
+      'itinerary',
+      `updated trip details for "${updates.title ?? existing.title}"`
+    );
     pushToast({
       type: 'success',
       title: 'Trip updated',
@@ -1731,7 +1775,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Only trip admins can archive trips',
-            description: err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -1768,7 +1815,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Only trip admins can delete trips',
-            description: err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2182,38 +2232,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [isCloudMode]
   );
 
-  const recalculateStopEstimates = (stops: ItineraryStop[]): ItineraryStop[] => {
-    const ordered = [...stops].sort(
-      (a, b) => a.dayIndex - b.dayIndex || a.order - b.order
-    );
-    const updatedById = new Map<string, ItineraryStop>();
-
-    for (let idx = 0; idx < ordered.length; idx++) {
-      const curr = ordered[idx];
-      const next = idx < ordered.length - 1 ? ordered[idx + 1] : undefined;
-      if (
-        next &&
-        curr.transitToNext &&
-        hasValidCoordinates(curr) &&
-        hasValidCoordinates(next)
-      ) {
-        const est = estimateStraightLineRoute(
-          curr,
-          next,
-          curr.transitToNext.mode
-        );
-        updatedById.set(curr.id, {
-          ...curr,
-          transitToNext: transitSegmentFromRoute(est, curr.transitToNext.notes),
-        });
-      } else {
-        updatedById.set(curr.id, curr);
-      }
-    }
-
-    return stops.map((s) => updatedById.get(s.id) ?? s);
-  };
-
   const addItineraryStop: AppContextValue['addItineraryStop'] = async (
     tripId,
     stop
@@ -2254,16 +2272,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         if (nextStopsSnapshot.length > 0) {
           refreshDriveLegsAsync(tripId, nextStopsSnapshot);
         }
-        try {
-          await logActivityInDb(
-            tripId,
-            authUserId,
-            'itinerary',
-            `added "${stop.title}" to Day ${stop.dayIndex + 1}`
-          );
-        } catch {
-          // Activity logging is non-fatal once the stop is persisted
-        }
+        await safeLogActivityInDb(
+          tripId,
+          authUserId,
+          'itinerary',
+          `added "${stop.title}" to Day ${stop.dayIndex + 1}`
+        );
         pushToast({
           type: 'success',
           title: 'Stop added to itinerary',
@@ -2274,7 +2288,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         pushToast({
           type: 'error',
           title: 'Could not add stop',
-          description: err instanceof Error ? err.message : 'Error.',
+          description: formatUserFriendlySupabaseError(err, 'Error.'),
         });
         return null;
       }
@@ -2299,17 +2313,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (nextStopsSnapshot.length > 0) {
       refreshDriveLegsAsync(tripId, nextStopsSnapshot);
     }
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        tripId,
-        actorId: currentUserId,
-        type: 'itinerary',
-        message: `added "${stop.title}" to Day ${stop.dayIndex + 1}`,
-        timestamp: 'Just now',
-      },
-      ...prev,
-    ]);
+    appendLocalActivity(
+      tripId,
+      currentUserId,
+      'itinerary',
+      `added "${stop.title}" to Day ${stop.dayIndex + 1}`
+    );
     pushToast({
       type: 'success',
       title: 'Stop added to itinerary',
@@ -2327,52 +2336,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const current = trip?.stops.find((s) => s.id === stopId);
     if (!trip || !current) return false;
 
-    const targetDay = updates.dayIndex ?? current.dayIndex;
-    const dayChanged = targetDay !== current.dayIndex;
-
-    let updatedStops = trip.stops.map((s) => {
-      if (s.id !== stopId) return s;
-      return {
-        ...s,
-        ...updates,
-        dayIndex: targetDay,
-        order: dayChanged
-          ? trip.stops.filter(
-              (x) => x.dayIndex === targetDay && x.id !== stopId
-            ).length
-          : updates.order ?? s.order,
-      };
-    });
-
-    if (dayChanged) {
-      const reindexDay = (dayIdx: number, list: ItineraryStop[]) => {
-        const ordered = list
-          .filter((s) => s.dayIndex === dayIdx)
-          .sort((a, b) => a.order - b.order);
-        const orderMap = new Map(ordered.map((s, idx) => [s.id, idx]));
-        return list.map((s) =>
-          s.dayIndex === dayIdx && orderMap.has(s.id)
-            ? { ...s, order: orderMap.get(s.id)! }
-            : s
-        );
-      };
-      updatedStops = reindexDay(current.dayIndex, updatedStops);
-      updatedStops = reindexDay(targetDay, updatedStops);
-    }
-
-    const nextStopsSnapshot = recalculateStopEstimates(updatedStops);
-    const prevStopById = new Map(trip.stops.map((s) => [s.id, s]));
-    const changedStops = nextStopsSnapshot.filter((st) => {
-      if (st.id === stopId) return true;
-      const prevSt = prevStopById.get(st.id);
-      if (!prevSt) return true;
-      return (
-        prevSt.dayIndex !== st.dayIndex ||
-        prevSt.order !== st.order ||
-        JSON.stringify(prevSt.transitToNext ?? null) !==
-          JSON.stringify(st.transitToNext ?? null)
-      );
-    });
+    const result = applyStopUpdate(trip.stops, stopId, updates);
+    if (!result) return false;
+    const { nextStops: nextStopsSnapshot, changedStops } = result;
 
     if (isCloudMode) {
       if (!authUserId) {
@@ -2403,8 +2369,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         pushToast({
           type: 'error',
           title: 'Could not update stop',
-          description:
-            err instanceof Error ? err.message : 'Permission denied.',
+          description: formatUserFriendlySupabaseError(
+            err,
+            'Permission denied.'
+          ),
         });
         return false;
       }
@@ -2438,53 +2406,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!trip || !stop || stop.dayIndex === targetDayIndex) return;
     if (targetDayIndex < 0 || targetDayIndex >= trip.days.length) return;
 
-    updateItineraryStop(tripId, stopId, { dayIndex: targetDayIndex });
-    if (isCloudMode && authUserId) {
-      void logActivityInDb(
-        tripId,
-        authUserId,
-        'itinerary',
-        `moved "${stop.title}" to Day ${targetDayIndex + 1}`
-      );
-    } else {
-      setActivities((prev) => [
-        {
-          id: `act-${Date.now()}`,
-          tripId,
-          actorId: currentUserId,
-          type: 'itinerary',
-          message: `moved "${stop.title}" to Day ${targetDayIndex + 1}`,
-          timestamp: 'Just now',
-        },
-        ...prev,
-      ]);
-    }
+    void updateItineraryStop(tripId, stopId, { dayIndex: targetDayIndex }).then(
+      async (ok) => {
+        if (!ok) return;
+        if (isCloudMode && authUserId) {
+          await safeLogActivityInDb(
+            tripId,
+            authUserId,
+            'itinerary',
+            `moved "${stop.title}" to Day ${targetDayIndex + 1}`
+          );
+        } else {
+          appendLocalActivity(
+            tripId,
+            currentUserId,
+            'itinerary',
+            `moved "${stop.title}" to Day ${targetDayIndex + 1}`
+          );
+        }
+      }
+    );
   };
 
   const deleteItineraryStop = (tripId: string, stopId: string) => {
     const trip = trips.find((t) => t.id === tripId);
-    const removed = trip?.stops.find((s) => s.id === stopId);
-    if (!trip || !removed) return;
-
-    const remaining = trip.stops.filter((s) => s.id !== stopId);
-    const sameDayOrdered = remaining
-      .filter((s) => s.dayIndex === removed.dayIndex)
-      .sort((a, b) => a.order - b.order);
-    const orderMap = new Map(sameDayOrdered.map((s, idx) => [s.id, idx]));
-    const reindexed = remaining.map((s) =>
-      orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
-    );
-    const nextStopsSnapshot = recalculateStopEstimates(reindexed);
-    const prevStopById = new Map(trip.stops.map((s) => [s.id, s]));
-    const changedRemaining = nextStopsSnapshot.filter((st) => {
-      const prevSt = prevStopById.get(st.id);
-      if (!prevSt) return false;
-      return (
-        prevSt.order !== st.order ||
-        JSON.stringify(prevSt.transitToNext ?? null) !==
-          JSON.stringify(st.transitToNext ?? null)
-      );
-    });
+    if (!trip) return;
+    const removal = applyStopRemoval(trip.stops, stopId);
+    if (!removal) return;
+    const {
+      removed,
+      nextStops: nextStopsSnapshot,
+      changedRemaining,
+    } = removal;
 
     if (isCloudMode) {
       void deleteStopInDb(stopId)
@@ -2517,7 +2470,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not delete stop',
-            description: err instanceof Error ? err.message : 'Error.',
+            description: formatUserFriendlySupabaseError(err, 'Error.'),
           });
         });
       return;
@@ -2552,36 +2505,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     direction: 'up' | 'down'
   ) => {
     const trip = trips.find((t) => t.id === tripId);
-    const target = trip?.stops.find((s) => s.id === stopId);
-    if (!trip || !target) return;
-
-    const dayStops = trip.stops
-      .filter((s) => s.dayIndex === target.dayIndex)
-      .sort((a, b) => a.order - b.order);
-    const idx = dayStops.findIndex((s) => s.id === stopId);
-    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (idx < 0 || swapIdx < 0 || swapIdx >= dayStops.length) return;
-
-    const reordered = [...dayStops];
-    const [moved] = reordered.splice(idx, 1);
-    reordered.splice(swapIdx, 0, moved);
-    const orderMap = new Map(reordered.map((s, i) => [s.id, i]));
-
-    const nextStopsSnapshot = recalculateStopEstimates(
-      trip.stops.map((s) =>
-        orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id)! } : s
-      )
-    );
-    const prevStopById = new Map(trip.stops.map((s) => [s.id, s]));
-    const changedStops = nextStopsSnapshot.filter((st) => {
-      const prevSt = prevStopById.get(st.id);
-      if (!prevSt) return true;
-      return (
-        prevSt.order !== st.order ||
-        JSON.stringify(prevSt.transitToNext ?? null) !==
-          JSON.stringify(st.transitToNext ?? null)
-      );
-    });
+    if (!trip) return;
+    const reordered = applyStopReorder(trip.stops, stopId, direction);
+    if (!reordered) return;
+    const { nextStops: nextStopsSnapshot, changedStops } = reordered;
 
     if (isCloudMode) {
       void Promise.all(changedStops.map((st) => updateStopInDb(st.id, st)))
@@ -2599,8 +2526,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not reorder stops',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2623,22 +2552,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   ) => {
     const trip = trips.find((t) => t.id === tripId);
     if (!trip) return;
-    const updated = trip.stops.map((s) => {
-      if (s.id !== stopId) return s;
-      const prevSeg = s.transitToNext ?? {
-        mode,
-        durationLabel: '~20 min',
-        distanceLabel: '~4.2 km',
-        isEstimate: true,
-        source: 'straight-line' as const,
-      };
-      return { ...s, transitToNext: { ...prevSeg, mode } };
-    });
-    const nextStopsSnapshot = recalculateStopEstimates(updated);
-    const updatedStop = nextStopsSnapshot.find((s) => s.id === stopId);
+    const modeUpdate = applyStopTravelModeUpdate(trip.stops, stopId, mode);
+    if (!modeUpdate) return;
+    const { nextStops: nextStopsSnapshot, updatedStop } = modeUpdate;
 
     if (isCloudMode) {
-      if (!updatedStop) return;
       void updateStopInDb(stopId, {
         transitToNext: updatedStop.transitToNext,
       })
@@ -2656,8 +2574,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not update travel mode',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2685,7 +2605,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               t.id === tripId ? { ...t, logistics: [...t.logistics, saved] } : t
             )
           );
-          await logActivityInDb(
+          await safeLogActivityInDb(
             tripId,
             authUserId,
             'itinerary',
@@ -2701,7 +2621,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Failed to add booking',
-            description: err instanceof Error ? err.message : 'Error.',
+            description: formatUserFriendlySupabaseError(err, 'Error.'),
           });
         });
       return;
@@ -2716,17 +2636,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         t.id === tripId ? { ...t, logistics: [...t.logistics, newItem] } : t
       )
     );
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        tripId,
-        actorId: currentUserId,
-        type: 'itinerary',
-        message: `added booking "${item.title}"`,
-        timestamp: 'Just now',
-      },
-      ...prev,
-    ]);
+    appendLocalActivity(
+      tripId,
+      currentUserId,
+      'itinerary',
+      `added booking "${item.title}"`
+    );
     pushToast({
       type: 'success',
       title: 'Booking added',
@@ -2764,8 +2679,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not update booking',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2817,8 +2734,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not remove booking',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2875,8 +2794,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not update checklist',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2919,8 +2840,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not add checklist item',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -2970,8 +2893,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not delete checklist item',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -3027,8 +2952,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           pushToast({
             type: 'error',
             title: 'Could not update assignee',
-            description:
-              err instanceof Error ? err.message : 'Permission denied.',
+            description: formatUserFriendlySupabaseError(
+              err,
+              'Permission denied.'
+            ),
           });
         });
       return;
@@ -3301,18 +3228,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         createdBy: currentUserId || 'm1',
       });
       setTrips((prev) => [hydrated, ...prev]);
-      setActivities((prev) => [
-        {
-          id: `act-${Date.now()}`,
-          tripId: hydrated.id,
-          actorId: currentUserId || 'm1',
-          type: 'itinerary',
-          message: `created trip "${hydrated.title}" from template "${template.name}"`,
-          timestamp: 'Just now',
-        },
-        ...prev,
-      ]);
-      pushToast({
+    appendLocalActivity(
+      hydrated.id,
+      currentUserId || 'm1',
+      'itinerary',
+      `created trip "${hydrated.title}" from template "${template.name}"`
+    );
+    pushToast({
         type: 'success',
         title: 'Trip created from template',
         description: `${hydrated.title} is ready for planning.`,
@@ -3380,10 +3302,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setCreateTripModalOpen,
         openTripModal,
         closeTripModal,
-        openInviteModal: (tripId: string) => setInviteModalTripId(tripId),
-        closeInviteModal: () => setInviteModalTripId(null),
-        openSaveAsTemplateModal: (trip: Trip) => setSaveAsTemplateTrip(trip),
-        closeSaveAsTemplateModal: () => setSaveAsTemplateTrip(null),
+        openInviteModal,
+        closeInviteModal,
+        openSaveAsTemplateModal,
+        closeSaveAsTemplateModal,
         refreshCustomTemplates,
         saveCustomTemplate,
         updateCustomTemplate,

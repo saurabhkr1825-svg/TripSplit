@@ -784,7 +784,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                                   </button>
                                 </div>
                               ) : (
-                                <span className="text-[11px] text-[#94A3B8]">—</span>
+                                <span className="text-[11px] text-[#64748B]">—</span>
                               )}
                             </td>
                           </tr>

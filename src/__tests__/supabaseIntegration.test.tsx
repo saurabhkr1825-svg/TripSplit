@@ -39,6 +39,7 @@ import {
   createSettlementInDb,
   deleteExpenseInDb,
   deleteSettlementInDb,
+  updateExpenseInDb,
 } from '../services/expenseRepository';
 import {
   createCustomTemplateInDb,
@@ -72,6 +73,8 @@ class MockSupabaseHarness {
   failProfileUpsert = false;
   failTripsSelect = false;
   failExpenseInsert = false;
+  failSettlementInsert = false;
+  failActivityInsert = false;
   emitInitialSessionOnSubscribe = false;
   forceZeroRowMutationTables: Set<string> = new Set();
 
@@ -301,6 +304,18 @@ class MockSupabaseHarness {
               return {
                 data: null,
                 error: { message: 'new row violates row-level security policy' },
+              };
+            }
+            if (table === 'settlements' && self.failSettlementInsert) {
+              return {
+                data: null,
+                error: { message: 'NetworkError when attempting to fetch resource.' },
+              };
+            }
+            if (table === 'activity_logs' && self.failActivityInsert) {
+              return {
+                data: null,
+                error: { message: 'RLS violation: synthetic activity failure' },
               };
             }
             if (
@@ -3044,5 +3059,311 @@ describe('P0-3 & P0-4 Cloud Mode regression suite', () => {
       (screen.getByLabelText(/Description/i) as HTMLInputElement).value
     ).toBe('Airport Cab');
     expect(harness.db.expenses).toHaveLength(0);
+  });
+
+  it('guards unauthorized expense updates, failed settlement creation, duplicate confirmation, and non-fatal activity failures in Cloud Mode', async () => {
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'Settlement & Auth Audit Trip',
+      subtitle: 'Edge validation',
+      region: 'India',
+      mapTheme: 'coastal',
+      startDate: '2026-10-01',
+      endDate: '2026-10-04',
+      status: 'active',
+      baseCurrency: 'INR',
+      budget: 10000,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2026-10-01', label: 'Oct 1', summary: 'Day 1' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+
+    const invite = await createTripInviteInDb(tripId, 'user-a', { role: 'member' });
+    harness.setSession('user-b');
+    await acceptTripInviteInDb(invite.code);
+
+    // Alice adds an expense split equally between Alice & Bob
+    harness.setSession('user-a');
+    const aliceExp = await createExpenseInDb(
+      {
+        tripId,
+        title: 'Heritage Villa',
+        amount: 2000,
+        currency: 'INR',
+        baseCurrency: 'INR',
+        exchangeRateToBase: 1,
+        amountInBase: 2000,
+        date: '2026-10-01',
+        category: 'Accommodation',
+        paidById: 'user-a',
+        splitType: 'equal',
+        splits: [
+          { memberId: 'user-a', amount: 1000 },
+          { memberId: 'user-b', amount: 1000 },
+        ],
+      },
+      'user-a'
+    );
+
+    // Non-admin member Bob cannot update Alice's expense at DB level
+    harness.setSession('user-b');
+    await expect(
+      updateExpenseInDb(aliceExp.id, {
+        tripId,
+        title: 'Tampered Expense',
+        amount: 2000,
+        currency: 'INR',
+        baseCurrency: 'INR',
+        exchangeRateToBase: 1,
+        amountInBase: 2000,
+        date: '2026-10-01',
+        category: 'Accommodation',
+        paidById: 'user-a',
+        splitType: 'equal',
+        splits: aliceExp.splits,
+      })
+    ).rejects.toThrow(/Not found|only expense creator/i);
+
+    // Failed settlement creation keeps SettlementModal open with error and clears loading state
+    harness.failSettlementInsert = true;
+    const setView = renderCloudAppAt(`/trips/${tripId}?tab=expenses`);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Settle Up/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Settle Up/i }));
+    const confirmBtn = await screen.findByRole('button', {
+      name: /Confirm Settlement/i,
+    });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Failed to record settlement')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Settlement confirmed')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Confirm Settlement/i })).not.toBeDisabled();
+    expect(harness.db.settlements).toHaveLength(0);
+    harness.failSettlementInsert = false;
+    setView.unmount();
+
+    // Non-fatal activity log failure must NOT cause confirmSettlement or addLogisticsItem to report error
+    harness.setSession('user-b');
+    const pendingSet = await createSettlementInDb(
+      {
+        tripId,
+        fromMemberId: 'user-b',
+        toMemberId: 'user-a',
+        amount: 1000,
+        currency: 'INR',
+        baseCurrency: 'INR',
+        exchangeRateToBase: 1,
+        amountInBase: 1000,
+        method: 'Wise',
+        date: '2026-10-02',
+        status: 'pending',
+      },
+      'user-b'
+    );
+
+    harness.setSession('user-a');
+    harness.failActivityInsert = true;
+    let ctxRef: ReturnType<typeof useApp> | null = null;
+    const CtxSpy = () => {
+      ctxRef = useApp();
+      return null;
+    };
+
+    const helperRender = render(
+      <MemoryRouter initialEntries={[`/trips/${tripId}?tab=expenses`]}>
+        <AppProvider>
+          <CtxSpy />
+          <AppRoutes />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Confirm settlement from Bob')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText('Confirm settlement from Bob'));
+    await waitFor(() => {
+      expect(screen.getByText('Settlement confirmed')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Cannot confirm settlement')).not.toBeInTheDocument();
+    expect(harness.db.settlements[0].status).toBe('confirmed');
+
+    // Second confirm call on already-confirmed settlement is ignored (duplicate prevention)
+    act(() => {
+      ctxRef!.confirmSettlement(pendingSet.id);
+    });
+    expect(harness.db.settlements[0].status).toBe('confirmed');
+
+    // Invalid direct financial mutations via context are rejected cleanly without DB writes
+    let badExpResult = true;
+    let badSetResult = true;
+    await act(async () => {
+      badExpResult = await ctxRef!.addOrUpdateExpense({
+        tripId,
+        title: 'Negative Check',
+        amount: -50,
+        currency: 'INR',
+        baseCurrency: 'INR',
+        exchangeRateToBase: 1,
+        amountInBase: -50,
+        date: '2026-10-02',
+        category: 'Other',
+        paidById: 'user-a',
+        splitType: 'equal',
+        splits: [{ memberId: 'user-a', amount: -50 }],
+      });
+      badSetResult = await ctxRef!.addSettlement({
+        tripId,
+        fromMemberId: 'user-a',
+        toMemberId: 'user-a', // same member
+        amount: 100,
+        currency: 'INR',
+        method: 'Cash',
+        date: '2026-10-02',
+        status: 'confirmed',
+      });
+    });
+    expect(badExpResult).toBe(false);
+    expect(badSetResult).toBe(false);
+    expect(harness.db.expenses).toHaveLength(1);
+    expect(harness.db.settlements).toHaveLength(1);
+
+    // Non-fatal activity failure on addLogisticsItem still succeeds
+    act(() => {
+      ctxRef!.addLogisticsItem(tripId, {
+        type: 'flight',
+        direction: 'arrival',
+        title: 'IndiGo 6E-102',
+        provider: 'IndiGo',
+        code: '6E102',
+        confirmationNumber: 'XYZ789',
+        startDateTime: '2026-10-01 08:00',
+        endDateTime: '2026-10-01 10:15',
+        origin: 'BLR',
+        destination: 'GOI',
+        status: 'Confirmed',
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Booking added')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Failed to add booking')).not.toBeInTheDocument();
+    expect(harness.db.travel_logistics).toHaveLength(1);
+
+    harness.failActivityInsert = false;
+    helperRender.unmount();
+  });
+
+  it('handles 0-row/RLS errors cleanly on trip delete, invite revoke, template delete, and moveStopToDay without unhandled rejections', async () => {
+    harness.setSession('user-a');
+    const tripId = await createTripInDb({
+      title: 'Failure Guard Trip',
+      subtitle: 'RLS & error coverage',
+      region: 'Portugal',
+      mapTheme: 'coastal',
+      startDate: '2026-10-01',
+      endDate: '2026-10-03',
+      status: 'active',
+      baseCurrency: 'EUR',
+      budget: 1500,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [
+        { date: '2026-10-01', label: 'Day 1', summary: 'Arrival' },
+        { date: '2026-10-02', label: 'Day 2', summary: 'Explore' },
+      ],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+    await insertStopInDb(tripId, {
+      dayIndex: 0,
+      order: 0,
+      title: 'Belem Tower',
+      category: 'sightseeing',
+      address: 'Lisbon',
+      arrivalTime: '10:00',
+      departureTime: '12:00',
+    });
+    await createTripInviteInDb(tripId, 'user-a', { role: 'member' });
+    await createCustomTemplateInDb('user-a', {
+      sourceTripId: null,
+      name: 'Protected Lisbon Template',
+      description: 'Test template',
+      destination: 'Lisbon',
+      category: 'Coastal',
+      mapTheme: 'coastal',
+      baseCurrency: 'EUR',
+      estimatedBudget: 1200,
+      durationDays: 2,
+      visibility: 'private',
+      daysMeta: [
+        { label: 'Day 1', summary: 'Day 1' },
+        { label: 'Day 2', summary: 'Day 2' },
+      ],
+      reusableLogistics: [],
+      stops: [],
+    });
+
+    // 1. 0-row stop update during moveStopToDay does NOT create a phantom activity log
+    const view1 = renderCloudAppAt(`/trips/${tripId}`);
+    await waitFor(() => {
+      expect(screen.getAllByText('Belem Tower').length).toBeGreaterThan(0);
+    });
+    const activityBefore = harness.db.activity_logs.length;
+    harness.forceZeroRowMutationTables.add('itinerary_stops');
+    fireEvent.change(screen.getByLabelText(/Move Belem Tower to day/i), {
+      target: { value: '1' },
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Could not update stop')).toBeInTheDocument();
+    });
+    expect(harness.db.activity_logs.length).toBe(activityBefore);
+    harness.forceZeroRowMutationTables.delete('itinerary_stops');
+
+    // 2. 0-row invite revoke surfaces toast cleanly without unhandled rejection
+    fireEvent.click(screen.getByRole('button', { name: /Invite Members/i }));
+    const revokeBtn = await screen.findByRole('button', { name: /Revoke/i });
+    harness.forceZeroRowMutationTables.add('trip_invites');
+    fireEvent.click(revokeBtn);
+    await waitFor(() => {
+      expect(screen.getByText('Could not revoke invite')).toBeInTheDocument();
+    });
+    expect(harness.db.trip_invites[0].revoked_at).toBeNull();
+    harness.forceZeroRowMutationTables.delete('trip_invites');
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // 3. 0-row trip delete surfaces error and keeps trip intact
+    harness.forceZeroRowMutationTables.add('trips');
+    fireEvent.click(screen.getByRole('button', { name: /Delete trip/i }));
+    const deleteDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(deleteDialog).getByRole('button', { name: /Delete Trip/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Only trip admins can delete trips')).toBeInTheDocument();
+    });
+    expect(harness.db.trips).toHaveLength(1);
+    harness.forceZeroRowMutationTables.delete('trips');
+    view1.unmount();
+
+    // 4. 0-row template delete inside GuidesPage surfaces toast cleanly and keeps template intact
+    renderCloudAppAt('/templates');
+    fireEvent.click(await screen.findByRole('button', { name: /My Templates \(1\)/i }));
+    fireEvent.click(await screen.findByLabelText('Delete Protected Lisbon Template'));
+    const tplDialog = await screen.findByRole('dialog');
+    harness.forceZeroRowMutationTables.add('trip_templates');
+    fireEvent.click(within(tplDialog).getByRole('button', { name: /Delete Template/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Could not delete template')).toBeInTheDocument();
+    });
+    expect(harness.db.trip_templates).toHaveLength(1);
+    harness.forceZeroRowMutationTables.delete('trip_templates');
   });
 });
