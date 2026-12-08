@@ -71,6 +71,7 @@ import {
   AuthResult,
   ensureProfileForUser,
   fetchProfilePreferences,
+  sanitizeNextPath,
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
@@ -521,12 +522,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [dismissToast]
   );
 
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const inFlightHydrationRef = useRef<{
+    userId: string | null;
+    promise: Promise<void>;
+  } | null>(null);
+  const manualAuthInFlightRef = useRef(false);
+  const unsubscribeRealtimeRef = useRef<(() => void) | null>(null);
+
   const loadCloudWorkspace = useCallback(
     async (userId: string) => {
+      if (hydratedUserIdRef.current !== userId) return;
       setDataLoading(true);
       setWorkspaceError(null);
       try {
         const data = await fetchWorkspaceData(userId);
+        if (hydratedUserIdRef.current !== userId) return;
         setMembers(data.members);
         setTrips(data.trips);
         setExpenses(data.expenses);
@@ -537,15 +548,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setTemplatesError(null);
         try {
           const loadedTemplates = await fetchCustomTemplatesFromDb();
+          if (hydratedUserIdRef.current !== userId) return;
           setCustomTemplates(loadedTemplates);
         } catch (tplErr) {
+          if (hydratedUserIdRef.current !== userId) return;
           setTemplatesError(
             tplErr instanceof Error
               ? tplErr.message
               : 'Unable to load custom templates.'
           );
         } finally {
-          setTemplatesLoading(false);
+          if (hydratedUserIdRef.current === userId) {
+            setTemplatesLoading(false);
+          }
         }
 
         const localBackup = readLocalTripsForMigration();
@@ -558,6 +573,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ) ?? [];
         setHasPendingLocalMigration(unmigrated.length > 0);
       } catch (err) {
+        if (hydratedUserIdRef.current !== userId) return;
         const message = formatUserFriendlySupabaseError(
           err,
           'Unable to load your workspace. Please try refreshing.'
@@ -569,21 +585,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           description: message,
         });
       } finally {
-        setDataLoading(false);
+        if (hydratedUserIdRef.current === userId) {
+          setDataLoading(false);
+        }
       }
     },
     [pushToast]
   );
 
-  const hydratedUserIdRef = useRef<string | null>(null);
-  const inFlightHydrationRef = useRef<{
-    userId: string | null;
-    promise: Promise<void>;
-  } | null>(null);
-  const unsubscribeRealtimeRef = useRef<(() => void) | null>(null);
-
   const hydrateUserSession = useCallback(
-    async (user: User | null): Promise<void> => {
+    async (
+      user: User | null,
+      opts?: { preloadedProfile?: Member | null }
+    ): Promise<void> => {
       if (!user) {
         if (unsubscribeRealtimeRef.current) {
           unsubscribeRealtimeRef.current();
@@ -612,6 +626,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setQuickExpenseModal({ open: false, editingExpense: null });
         setWorkspaceError(null);
         setHasPendingLocalMigration(false);
+        setDataLoading(false);
         setAuthLoading(false);
         return;
       }
@@ -632,7 +647,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       hydratedUserIdRef.current = user.id;
-      setMembers([]);
+      setMembers(opts?.preloadedProfile ? [opts.preloadedProfile] : []);
       setTrips([]);
       setExpenses([]);
       setSettlements([]);
@@ -647,15 +662,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const task = (async () => {
         try {
-          await ensureProfileForUser(user);
-          const prefs = await fetchProfilePreferences(user.id);
+          const [ensuredProfile, prefs] = await Promise.all([
+            opts?.preloadedProfile
+              ? Promise.resolve(opts.preloadedProfile)
+              : ensureProfileForUser(user),
+            fetchProfilePreferences(user.id),
+          ]);
+          if (hydratedUserIdRef.current !== user.id) return;
+          if (ensuredProfile) {
+            setMembers((prev) => (prev.length > 0 ? prev : [ensuredProfile]));
+          }
           if (prefs) {
             setPreferredCurrencyState(prefs.preferredCurrency);
             setLanguageState(prefs.language);
           }
+          // Complete authentication before loading full workspace collections so login/redirect finishes immediately.
+          setDataLoading(true);
           setAuthUserId(user.id);
           setCurrentUserId(user.id);
-          await loadCloudWorkspace(user.id);
+          setAuthLoading(false);
 
           if (hydratedUserIdRef.current === user.id) {
             unsubscribeRealtimeRef.current = subscribeToWorkspaceRealtime(
@@ -664,11 +689,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 void loadCloudWorkspace(user.id);
               }
             );
+            void loadCloudWorkspace(user.id);
           }
         } catch (err) {
           hydratedUserIdRef.current = null;
           setAuthUserId(null);
           setCurrentUserId('');
+          setDataLoading(false);
           const message =
             err instanceof Error
               ? err.message
@@ -718,6 +745,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         handledInitial = true;
 
         if (event === 'TOKEN_REFRESHED') {
+          return;
+        }
+
+        if (event !== 'SIGNED_OUT' && session?.user && manualAuthInFlightRef.current) {
           return;
         }
 
@@ -860,11 +891,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const signIn = async (email: string, password: string): Promise<AuthResult> => {
-    const res = await signInWithEmail(email, password);
-    if (!res.error && res.user && res.session) {
-      await hydrateUserSession(res.user);
+    manualAuthInFlightRef.current = true;
+    try {
+      const res = await signInWithEmail(email, password);
+      if (!res.error && res.user && res.session) {
+        await hydrateUserSession(res.user, { preloadedProfile: res.profile });
+      }
+      return res;
+    } finally {
+      manualAuthInFlightRef.current = false;
     }
-    return res;
   };
 
   const signUp = async (
@@ -873,11 +909,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     password: string,
     redirectPath?: string
   ): Promise<AuthResult> => {
-    const res = await signUpWithEmail(name, email, password, redirectPath);
-    if (!res.error && res.user && res.session) {
-      await hydrateUserSession(res.user);
+    manualAuthInFlightRef.current = true;
+    try {
+      const res = await signUpWithEmail(name, email, password, redirectPath);
+      if (!res.error && res.user && res.session) {
+        await hydrateUserSession(res.user, { preloadedProfile: res.profile });
+      }
+      return res;
+    } finally {
+      manualAuthInFlightRef.current = false;
     }
-    return res;
   };
 
   const signOut = async (): Promise<void> => {
@@ -930,10 +971,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const setActiveNav = (nav: NavSection) => {
     const targetPath = pathnameFromNav(nav);
+    const rawRedirectParam = new URLSearchParams(location.search).get('redirect');
     const preserveAuthSearch =
       (nav === 'login' || nav === 'register') &&
-      (location.pathname === '/login' || location.pathname === '/register')
-        ? location.search
+      (location.pathname === '/login' || location.pathname === '/register') &&
+      rawRedirectParam
+        ? `?redirect=${encodeURIComponent(sanitizeNextPath(rawRedirectParam))}`
         : '';
     if (location.pathname !== targetPath) {
       navigate(`${targetPath}${preserveAuthSearch}`);

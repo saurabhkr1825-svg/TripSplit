@@ -110,10 +110,13 @@ export const ItineraryTimeline: React.FC<ItineraryTimelineProps> = ({
           .filter((d) => d.index === selectedDayIndex);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0 max-w-full">
       {/* Day Filter Strip */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full">
+      <div className="flex items-center justify-between gap-3 flex-wrap min-w-0">
+        <div
+          data-testid="day-filter-list"
+          className="flex items-center gap-1.5 flex-wrap pb-1 max-w-full min-w-0"
+        >
           <button
             type="button"
             onClick={() => onSelectDay('all')}
@@ -377,10 +380,10 @@ const StopCard: React.FC<StopCardProps> = ({
           </span>
 
           <div className="flex-1 min-w-0">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 min-w-0">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h4 className="text-sm font-semibold text-[#0F172A] truncate">
+                  <h4 className="text-sm font-semibold text-[#0F172A] break-words">
                     {stop.title}
                   </h4>
                   <Badge variant={cat.badge}>
@@ -391,7 +394,7 @@ const StopCard: React.FC<StopCardProps> = ({
                     <Badge variant="amber">Unpinned</Badge>
                   )}
                 </div>
-                <p className="text-xs text-[#64748B] mt-0.5 truncate">
+                <p className="text-xs text-[#64748B] mt-0.5 break-words sm:truncate">
                   {stop.address}
                 </p>
               </div>
@@ -399,7 +402,7 @@ const StopCard: React.FC<StopCardProps> = ({
               {/* Stop Controls */}
               {!readOnly && (
               <div
-                className="flex items-center gap-0.5 shrink-0 transition-opacity"
+                className="flex items-center gap-0.5 flex-wrap shrink-0 transition-opacity"
                 onClick={(e) => e.stopPropagation()}
               >
                 {tripDays.length > 1 && (

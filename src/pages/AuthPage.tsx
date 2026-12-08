@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Loader2, Lock, Mail, User } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { sanitizeNextPath } from '../services/authService';
 import { TripSplitLogo } from '../components/layout/AppShell';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -27,11 +28,7 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
   const [confirmationNotice, setConfirmationNotice] = useState('');
 
   const isRegister = mode === 'register';
-  const rawRedirect = searchParams.get('redirect') || '/';
-  const redirectTarget =
-    rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
-      ? rawRedirect
-      : '/';
+  const redirectTarget = sanitizeNextPath(searchParams.get('redirect'));
 
   useEffect(() => {
     setError('');
@@ -103,12 +100,19 @@ export const AuthPage: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => 
         return;
       }
 
+      setSubmitting(false);
       pushToast({
         type: 'success',
         title: isRegister ? 'Welcome to TripSplit' : 'Signed in to TripSplit',
         description: res.profile?.name ?? email.trim(),
       });
       navigate(redirectTarget, { replace: true });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Authentication failed. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }

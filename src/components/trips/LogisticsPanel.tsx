@@ -148,9 +148,9 @@ export const LogisticsPanel: React.FC<{ trip: Trip }> = ({ trip }) => {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Arrival, Departure & Stay Confirmations */}
-      <div className="lg:col-span-7 space-y-4">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div>
+      <div className="lg:col-span-7 space-y-4 min-w-0">
+        <div className="flex items-center justify-between gap-3 flex-wrap min-w-0">
+          <div className="min-w-0">
             <h3 className="text-base font-bold text-[#0F172A]">
               Arrival, Departure &amp; Reservations
             </h3>
@@ -158,7 +158,7 @@ export const LogisticsPanel: React.FC<{ trip: Trip }> = ({ trip }) => {
               Synced transport tickets, accommodation bookings, and other confirmations
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Button
               size="sm"
               variant="secondary"
@@ -217,15 +217,15 @@ export const LogisticsPanel: React.FC<{ trip: Trip }> = ({ trip }) => {
                   : BedDouble;
 
               return (
-                <Card key={item.id} className="p-4">
-                  <div className="flex items-start justify-between gap-3">
+                <Card key={item.id} className="p-4 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 min-w-0">
                     <div className="flex items-start gap-3 min-w-0">
                       <div className="h-10 w-10 rounded-xl bg-[#EDF2FF] text-[#3B5BDB] flex items-center justify-center shrink-0">
                         <Icon className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="text-sm font-bold text-[#0F172A]">
+                          <h4 className="text-sm font-bold text-[#0F172A] break-words">
                             {item.title}
                           </h4>
                           <Badge
@@ -236,7 +236,7 @@ export const LogisticsPanel: React.FC<{ trip: Trip }> = ({ trip }) => {
                             {item.status}
                           </Badge>
                         </div>
-                        <p className="text-xs text-[#64748B] mt-0.5">
+                        <p className="text-xs text-[#64748B] mt-0.5 break-words">
                           {item.provider} · {item.code}
                           {item.terminalOrPlatform
                             ? ` · ${item.terminalOrPlatform}`
@@ -244,8 +244,8 @@ export const LogisticsPanel: React.FC<{ trip: Trip }> = ({ trip }) => {
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="font-mono text-xs font-semibold bg-[#F1F5F9] text-[#0F172A] px-2.5 py-1 rounded-lg mr-1">
+                    <div className="flex items-center gap-1 flex-wrap shrink-0">
+                      <span className="font-mono text-xs font-semibold bg-[#F1F5F9] text-[#0F172A] px-2.5 py-1 rounded-lg mr-1 break-all">
                         {item.confirmationNumber}
                       </span>
                       <button

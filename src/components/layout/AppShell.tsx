@@ -99,7 +99,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [mobileMenuOpen]);
 
-  const showWorkspaceChrome = isDemoMode || (isAuthenticated && !authLoading);
+  const isAuthRoute =
+    activeNav === 'login' ||
+    activeNav === 'register' ||
+    activeNav === 'auth-callback';
+  const showWorkspaceChrome =
+    !isAuthRoute && (isDemoMode || (isAuthenticated && !authLoading));
 
   const selectedTrip = trips.find((t) => t.id === selectedTripId);
 
@@ -261,7 +266,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({
   );
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex bg-[#F8FAFC] text-[#0F172A]">
       {/* Desktop Sidebar (authenticated/workspace only) */}
       {showWorkspaceChrome && (
         <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-[#E2E8F0] z-30">

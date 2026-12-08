@@ -49,6 +49,7 @@ import {
   updateCustomTemplateInDb,
 } from '../services/templateRepository';
 import { subscribeToWorkspaceRealtime } from '../services/realtimeService';
+import { sanitizeNextPath } from '../services/authService';
 import { insertStopInDb } from '../services/tripRepository';
 import { importLocalTripsToSupabase } from '../services/migrationService';
 import { calculateMemberBalances } from '../utils/settlements';
@@ -76,6 +77,9 @@ class MockSupabaseHarness {
   failSettlementInsert = false;
   failActivityInsert = false;
   emitInitialSessionOnSubscribe = false;
+  awaitAuthListenersOnSignIn = false;
+  tripsSelectGate: ((uid: string | null) => Promise<void>) | null = null;
+  onQueryExecuted: ((info: { table: string; op: string; uid: string | null }) => void) | null = null;
   forceZeroRowMutationTables: Set<string> = new Set();
 
   db: Record<string, Array<Record<string, unknown>>> = {
@@ -232,10 +236,14 @@ class MockSupabaseHarness {
         if (op === 'select') {
           if (table === 'trips') {
             self.tripSelectCount += 1;
+            if (self.tripsSelectGate) {
+              await self.tripsSelectGate(uid);
+            }
             if (self.failTripsSelect) {
               return { data: null, error: { message: 'Simulated network timeout' } };
             }
           }
+          self.onQueryExecuted?.({ table, op, uid });
           let rows: Array<Record<string, unknown>> = self.db[table]
             .filter((r) => canSelectRow(r, uid))
             .map((r): Record<string, unknown> => {
@@ -628,8 +636,17 @@ class MockSupabaseHarness {
               error: { message: 'Invalid login credentials' },
             };
           }
-          self.setSession(user.id);
+          self.currentSessionUserId = user.id;
           const session = self.buildSession();
+          if (self.awaitAuthListenersOnSignIn) {
+            await Promise.all(
+              Array.from(self.authListeners).map((cb) =>
+                Promise.resolve(cb('SIGNED_IN', session))
+              )
+            );
+          } else {
+            self.authListeners.forEach((cb) => cb('SIGNED_IN', session));
+          }
           return { data: { user: session?.user ?? null, session }, error: null };
         },
         signOut: async () => {
@@ -3365,5 +3382,382 @@ describe('P0-3 & P0-4 Cloud Mode regression suite', () => {
     });
     expect(harness.db.trip_templates).toHaveLength(1);
     harness.forceZeroRowMutationTables.delete('trip_templates');
+  });
+
+  it('redirects immediately after login without blocking on slow workspace queries, handles failure & retry, sanitizes redirect params, and clears logout state', async () => {
+    // 1. Redirect parameter sanitization prevents external URLs and /login|/register|/auth/callback loops
+    expect(sanitizeNextPath(null)).toBe('/');
+    expect(sanitizeNextPath('https://evil.example.com/steal')).toBe('/');
+    expect(sanitizeNextPath('//evil.example.com')).toBe('/');
+    expect(sanitizeNextPath('/\\evil.example.com')).toBe('/');
+    expect(sanitizeNextPath('/login')).toBe('/');
+    expect(sanitizeNextPath('/login?redirect=%2F')).toBe('/');
+    expect(sanitizeNextPath('/register')).toBe('/');
+    expect(sanitizeNextPath('/auth/callback?next=%2Ftrips')).toBe('/');
+    expect(sanitizeNextPath('/trips/trip-1?tab=expenses#ledger')).toBe(
+      '/trips/trip-1?tab=expenses#ledger'
+    );
+
+    harness.setSession('user-a');
+    const createdTripId = await createTripInDb({
+      title: 'Slow Load Coastal Trip',
+      subtitle: 'Async hydration check',
+      region: 'Croatia',
+      mapTheme: 'coastal',
+      startDate: '2027-06-01',
+      endDate: '2027-06-04',
+      status: 'upcoming',
+      baseCurrency: 'EUR',
+      budget: 2400,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2027-06-01', label: 'Day 1', summary: 'Split' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+    harness.setSession(null);
+
+    // 2. Simulate GoTrueClient awaiting onAuthStateChange listeners while workspace trips fetch is slow
+    let releaseTrips!: () => void;
+    harness.awaitAuthListenersOnSignIn = true;
+    harness.tripsSelectGate = () =>
+      new Promise<void>((resolve) => {
+        releaseTrips = resolve;
+      });
+
+    const firstMount = renderCloudAppAt('/trips');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+
+    // Wrong password displays error, resets Signing In… loading state, and allows retry
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: 'alice@tripsplit.dev' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'wrong-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /Invalid login credentials/i
+      );
+    });
+    const retrySignInBtn = screen.getByRole('button', { name: /^Sign In$/i });
+    expect(retrySignInBtn).toBeEnabled();
+    expect(screen.queryByText(/Signing In…/i)).not.toBeInTheDocument();
+
+    // Valid password redirects to /trips immediately while trips query is STILL pending
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(retrySignInBtn);
+
+    // Auth page must never expose workspace chrome during submission
+    expect(screen.queryByRole('button', { name: /Sync workspace/i })).toBeNull();
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Loading trips')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Signing In…/i)).not.toBeInTheDocument();
+    // Real profile name renders immediately in header rather than falling back to "Traveler"
+    expect(screen.queryByText('Traveler')).not.toBeInTheDocument();
+
+    // Releasing workspace fetch finishes rendering Alice's trips cleanly
+    releaseTrips();
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', {
+          level: 2,
+          name: /My Trips & Collaborative Routes/i,
+        })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', {
+          level: 3,
+          name: 'Slow Load Coastal Trip',
+        })
+      ).toBeInTheDocument();
+    });
+
+    // 3. Logout clears session & workspace data, blocks protected routes, and lets Bob sign in cleanly
+    harness.tripsSelectGate = null;
+    fireEvent.click(
+      screen.getByRole('button', { name: /Account and perspective switcher/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Sign Out$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Slow Load Coastal Trip')).not.toBeInTheDocument();
+    firstMount.unmount();
+
+    // Direct access / refresh on protected trip route while logged out redirects cleanly
+    const blockedTripMount = renderCloudAppAt(`/trips/${createdTripId}`);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Slow Load Coastal Trip')).not.toBeInTheDocument();
+    blockedTripMount.unmount();
+
+    // Unsafe ?redirect=/login must default cleanly to Dashboard (/) rather than looping on /login
+    renderCloudAppAt('/login?redirect=%2Flogin');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: 'bob@tripsplit.dev' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Welcome back, Bob/i })
+      ).toBeInTheDocument();
+      expect(screen.getByText('No trips yet')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Slow Load Coastal Trip')).not.toBeInTheDocument();
+  });
+
+  it('ignores stale in-flight Account A loadCloudWorkspace responses after logout and Account B sign-in', async () => {
+    // 1. Seed Account A with private trip, expense, and settlement (Account B has 0 trips)
+    harness.setSession('user-a');
+    const aliceTripId = await createTripInDb({
+      title: 'Alice Stale Sahara Trip',
+      subtitle: 'Private expedition',
+      region: 'Morocco',
+      mapTheme: 'coastal',
+      startDate: '2027-07-01',
+      endDate: '2027-07-03',
+      status: 'active',
+      baseCurrency: 'USD',
+      budget: 1800,
+      memberIds: ['user-a'],
+      accentColor: '#3B5BDB',
+      days: [{ date: '2027-07-01', label: 'Day 1', summary: 'Arrival' }],
+      stops: [],
+      logistics: [],
+      checklist: [],
+    });
+    await createExpenseInDb(
+      {
+        tripId: aliceTripId,
+        title: 'Alice Sahara Jeep',
+        amount: 180,
+        currency: 'USD',
+        baseCurrency: 'USD',
+        exchangeRateToBase: 1,
+        amountInBase: 180,
+        date: '2027-07-01',
+        category: 'Transport',
+        paidById: 'user-a',
+        splitType: 'equal',
+        splits: [{ memberId: 'user-a', amount: 180 }],
+      },
+      'user-a'
+    );
+    harness.db.settlements.push({
+      id: harness.nextId('set'),
+      trip_id: aliceTripId,
+      from_member_id: 'user-a',
+      to_member_id: 'user-a',
+      amount_minor: 5000,
+      currency: 'USD',
+      base_currency: 'USD',
+      exchange_rate_to_base: 1,
+      amount_in_base_minor: 5000,
+      settled_date: '2027-07-02',
+      method: 'Wise',
+      note: 'Alice stale settlement',
+      status: 'confirmed',
+      created_by: 'user-a',
+      created_at: '2027-07-02T00:00:00Z',
+    });
+    harness.setSession(null);
+
+    const WorkspaceStateProbe: React.FC = () => {
+      const {
+        isAuthenticated,
+        authLoading,
+        dataLoading,
+        currentUserId,
+        members,
+        trips,
+        expenses,
+        settlements,
+      } = useApp();
+      return (
+        <div>
+          <span data-testid="probe-auth">{String(isAuthenticated)}</span>
+          <span data-testid="probe-auth-loading">{String(authLoading)}</span>
+          <span data-testid="probe-data-loading">{String(dataLoading)}</span>
+          <span data-testid="probe-user-id">{currentUserId}</span>
+          <span data-testid="probe-member-ids">
+            {members.map((m) => m.id).join(',')}
+          </span>
+          <span data-testid="probe-member-names">
+            {members.map((m) => m.name).join(',')}
+          </span>
+          <span data-testid="probe-trips-count">{trips.length}</span>
+          <span data-testid="probe-expenses-count">{expenses.length}</span>
+          <span data-testid="probe-settlements-count">
+            {settlements.length}
+          </span>
+        </div>
+      );
+    };
+
+    // Hold ONLY Account A's trips query pending while allowing Account B's query to complete normally
+    let releaseAccountATrips!: () => void;
+    let accountATripsHeld = false;
+    let accountAFollowupProfilesQueried = false;
+    let trackStaleFollowup = false;
+
+    harness.awaitAuthListenersOnSignIn = true;
+    harness.tripsSelectGate = (uid) => {
+      if (uid === 'user-a') {
+        accountATripsHeld = true;
+        return new Promise<void>((resolve) => {
+          releaseAccountATrips = resolve;
+        });
+      }
+      return Promise.resolve();
+    };
+    harness.onQueryExecuted = ({ table, op }) => {
+      if (trackStaleFollowup && op === 'select' && table === 'profiles') {
+        accountAFollowupProfilesQueried = true;
+      }
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AppProvider>
+          <AppRoutes />
+          <WorkspaceStateProbe />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+    });
+
+    // 2. Sign in as Account A -> loadCloudWorkspace('user-a') starts and blocks on tripsSelectGate('user-a')
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: 'alice@tripsplit.dev' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+
+    await waitFor(() => {
+      expect(accountATripsHeld).toBe(true);
+      expect(screen.getByTestId('probe-auth')).toHaveTextContent('true');
+      expect(screen.getByTestId('probe-user-id')).toHaveTextContent('user-a');
+      expect(screen.getByTestId('probe-data-loading')).toHaveTextContent('true');
+      expect(screen.getByLabelText('Loading workspace')).toBeInTheDocument();
+    });
+
+    // 3. Sign out Account A while Account A's trips query remains pending
+    fireEvent.click(
+      screen.getByRole('button', { name: /Account and perspective switcher/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Sign Out$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Sign in to TripSplit/i })
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('probe-auth')).toHaveTextContent('false');
+      expect(screen.getByTestId('probe-data-loading')).toHaveTextContent('false');
+      expect(screen.getByTestId('probe-user-id')).toHaveTextContent('');
+    });
+
+    // Clear prior login/logout toast notifications before Account B signs in
+    screen
+      .queryAllByRole('button', { name: 'Dismiss notification' })
+      .forEach((btn) => fireEvent.click(btn));
+
+    // 4. Sign in as Account B on the same mounted provider and confirm empty workspace loads
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: 'bob@tripsplit.dev' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: /Welcome back, Bob/i })
+      ).toBeInTheDocument();
+      expect(screen.getByText('No trips yet')).toBeInTheDocument();
+      expect(screen.getByTestId('probe-data-loading')).toHaveTextContent('false');
+    });
+
+    expect(screen.getByTestId('probe-auth')).toHaveTextContent('true');
+    expect(screen.getByTestId('probe-auth-loading')).toHaveTextContent('false');
+    expect(screen.getByTestId('probe-user-id')).toHaveTextContent('user-b');
+    expect(screen.getByTestId('probe-member-ids')).toHaveTextContent('user-b');
+    expect(screen.getByTestId('probe-member-names')).toHaveTextContent('Bob Member');
+    expect(screen.getByTestId('probe-trips-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('probe-expenses-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('probe-settlements-count')).toHaveTextContent('0');
+
+    // 5. Resolve Account A's delayed trips query after Account B is active and verify full isolation
+    trackStaleFollowup = true;
+    releaseAccountATrips();
+
+    await waitFor(() => {
+      expect(accountAFollowupProfilesQueried).toBe(true);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Account B's trips, members, expenses, settlements, loading, and auth state remain intact
+    expect(screen.getByTestId('probe-trips-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('probe-member-ids')).toHaveTextContent('user-b');
+    expect(screen.getByTestId('probe-member-names')).toHaveTextContent(
+      /^Bob Member$/
+    );
+    expect(screen.getByTestId('probe-expenses-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('probe-settlements-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('probe-auth')).toHaveTextContent('true');
+    expect(screen.getByTestId('probe-auth-loading')).toHaveTextContent('false');
+    expect(screen.getByTestId('probe-data-loading')).toHaveTextContent('false');
+    expect(screen.getByTestId('probe-user-id')).toHaveTextContent('user-b');
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: /Welcome back, Bob/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText('No trips yet')).toBeInTheDocument();
+    expect(screen.getByText(/Across 0 shared expenses/i)).toBeInTheDocument();
+    expect(screen.getByText(/Owed \$0\.00 · You owe \$0\.00/i)).toBeInTheDocument();
+    expect(screen.queryByText('Alice Stale Sahara Trip')).not.toBeInTheDocument();
+    expect(screen.queryByText('Alice Sahara Jeep')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('banner')).queryByText(/Alice/i)).toBeNull();
+    expect(within(screen.getByRole('main')).queryByText(/Alice/i)).toBeNull();
   });
 });

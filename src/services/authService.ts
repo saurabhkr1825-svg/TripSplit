@@ -50,17 +50,39 @@ export interface EmailConfirmationResult {
   error?: string;
 }
 
+const DISALLOWED_AUTH_REDIRECT_PREFIXES = [
+  '/auth/callback',
+  '/login',
+  '/register',
+];
+
 export function sanitizeNextPath(raw: string | null | undefined): string {
   if (!raw) return '/';
   const trimmed = raw.trim();
   if (
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
-    trimmed.startsWith('/auth/callback')
+    trimmed.includes('\\')
   ) {
     return '/';
   }
-  return trimmed;
+  try {
+    const parsed = new URL(trimmed, 'https://tripsplit.local');
+    if (parsed.origin !== 'https://tripsplit.local') {
+      return '/';
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    if (
+      DISALLOWED_AUTH_REDIRECT_PREFIXES.some(
+        (prefix) => cleanPath === prefix || cleanPath.startsWith(`${prefix}/`)
+      )
+    ) {
+      return '/';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/';
+  }
 }
 
 export function hasAuthCallbackParams(search: string, hash: string): boolean {
@@ -92,53 +114,71 @@ function buildSafeEmailRedirectUrl(redirectPath?: string): string | undefined {
   return `${origin}/auth/callback`;
 }
 
+const inFlightProfileEnsure = new Map<string, Promise<Member | null>>();
+
 export async function ensureProfileForUser(user: User): Promise<Member | null> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return null;
-
-  const { data: existing, error: fetchErr } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  if (fetchErr) {
-    throw new Error(fetchErr.message || 'Failed to verify user profile.');
+  const existingPromise = inFlightProfileEnsure.get(user.id);
+  if (existingPromise) {
+    return existingPromise;
   }
 
-  if (existing) {
-    return mapProfileToMember(existing as DbProfileRow);
+  const task = (async (): Promise<Member | null> => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return null;
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new Error(fetchErr.message || 'Failed to verify user profile.');
+    }
+
+    if (existing) {
+      return mapProfileToMember(existing as DbProfileRow);
+    }
+
+    const displayName =
+      (user.user_metadata?.name as string | undefined)?.trim() ||
+      user.email?.split('@')[0] ||
+      'Traveler';
+    const meta = computeAvatarMeta(displayName, user.id);
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from('profiles')
+      .upsert(
+        {
+          id: user.id,
+          name: displayName,
+          short_name: meta.shortName,
+          email: user.email ?? `${user.id}@tripsplit.local`,
+          avatar_color: meta.avatarColor,
+          avatar_text: meta.avatarText,
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+
+    if (insertErr || !inserted) {
+      throw new Error(
+        insertErr?.message ?? 'Failed to initialize user profile in database.'
+      );
+    }
+
+    return mapProfileToMember(inserted as DbProfileRow);
+  })();
+
+  inFlightProfileEnsure.set(user.id, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightProfileEnsure.get(user.id) === task) {
+      inFlightProfileEnsure.delete(user.id);
+    }
   }
-
-  const displayName =
-    (user.user_metadata?.name as string | undefined)?.trim() ||
-    user.email?.split('@')[0] ||
-    'Traveler';
-  const meta = computeAvatarMeta(displayName, user.id);
-
-  const { data: inserted, error: insertErr } = await supabase
-    .from('profiles')
-    .upsert(
-      {
-        id: user.id,
-        name: displayName,
-        short_name: meta.shortName,
-        email: user.email ?? `${user.id}@tripsplit.local`,
-        avatar_color: meta.avatarColor,
-        avatar_text: meta.avatarText,
-      },
-      { onConflict: 'id' }
-    )
-    .select('*')
-    .single();
-
-  if (insertErr || !inserted) {
-    throw new Error(
-      insertErr?.message ?? 'Failed to initialize user profile in database.'
-    );
-  }
-
-  return mapProfileToMember(inserted as DbProfileRow);
 }
 
 export async function signUpWithEmail(

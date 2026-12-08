@@ -115,17 +115,24 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
   }>({});
   const [mapEditingStop, setMapEditingStop] = useState<ItineraryStop | null>(null);
   const reverseAbortRef = useRef<AbortController | null>(null);
+  const prevTripIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    reverseAbortRef.current?.abort();
-    setSelectedDayIndex('all');
-    setActiveStopId(trip?.stops[0]?.id ?? null);
-    setMapSelectionMode(false);
-    setDraftPin(null);
-    setMapEditingStop(null);
-    setReverseLoading(false);
-    setReverseError(null);
-    setReversePlace({});
+    const nextId = trip?.id ?? null;
+    if (prevTripIdRef.current !== null && prevTripIdRef.current !== nextId) {
+      reverseAbortRef.current?.abort();
+      setSelectedDayIndex('all');
+      setActiveStopId(trip?.stops[0]?.id ?? null);
+      setMapSelectionMode(false);
+      setDraftPin(null);
+      setMapEditingStop(null);
+      setReverseLoading(false);
+      setReverseError(null);
+      setReversePlace({});
+    } else if (nextId && activeStopId === null && trip?.stops[0]?.id) {
+      setActiveStopId(trip.stops[0].id);
+    }
+    prevTripIdRef.current = nextId;
   }, [trip?.id]);
 
   useEffect(() => {
@@ -184,27 +191,27 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
   const departureInfo = trip.logistics.find((l) => l.direction === 'departure');
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in min-w-0 max-w-full">
       {/* Back + Overview Header Card */}
-      <div className="space-y-3">
+      <div className="space-y-3 min-w-0">
         <button
           type="button"
           onClick={closeTripWorkspace}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
           Back to my trips
         </button>
 
-        <Card className="p-5 sm:p-6">
-          <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-5">
+        <Card className="p-4 sm:p-6 min-w-0 max-w-full">
+          <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-5 min-w-0">
             <div className="space-y-2 min-w-0">
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2.5 flex-wrap min-w-0">
                 <span
                   className="h-3.5 w-3.5 rounded-full shrink-0"
                   style={{ backgroundColor: trip.accentColor }}
                 />
-                <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
+                <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight break-words min-w-0">
                   {trip.title}
                 </h2>
                 <Badge
@@ -230,16 +237,18 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                 </Badge>
               </div>
 
-              <p className="text-sm text-[#64748B]">
+              <p className="text-sm text-[#64748B] break-words">
                 {trip.region} · {trip.subtitle}
               </p>
 
-              <div className="flex items-center gap-4 flex-wrap pt-1 text-xs text-[#475569]">
-                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium">
-                  <Calendar className="h-3.5 w-3.5 text-[#3B5BDB]" />
-                  {trip.startDate} to {trip.endDate} ({trip.days.length} days)
+              <div className="flex items-center gap-3 sm:gap-4 flex-wrap pt-1 text-xs text-[#475569] min-w-0">
+                <span className="inline-flex items-center gap-1.5 tabular-nums font-medium flex-wrap">
+                  <Calendar className="h-3.5 w-3.5 text-[#3B5BDB] shrink-0" />
+                  <span>
+                    {trip.startDate} to {trip.endDate} ({trip.days.length} days)
+                  </span>
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap min-w-0">
                   <AvatarStack members={tripMembers} size="xs" />
                   <span className="text-xs text-[#64748B]">
                     {tripMembers.length} travelers
@@ -249,17 +258,17 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                     onClick={() => openInviteModal(trip.id)}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EDF2FF] hover:border-[#C7D2FE] text-[11px] font-semibold text-[#3B5BDB] transition-colors cursor-pointer"
                   >
-                    <Users className="h-3 w-3" />
+                    <Users className="h-3 w-3 shrink-0" />
                     Invite Members
                   </button>
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-wrap xl:justify-end">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-wrap xl:justify-end min-w-0 w-full xl:w-auto">
               {/* Budget meter */}
-              <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-4 py-2.5 min-w-[200px]">
-                <div className="flex justify-between text-xs mb-1">
+              <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-4 py-2.5 w-full sm:w-auto sm:min-w-[200px] min-w-0">
+                <div className="flex items-center justify-between gap-2 flex-wrap text-xs mb-1">
                   <span className="text-[#64748B] font-medium">Trip Spend</span>
                   <span className="font-bold text-[#0F172A] tabular-nums">
                     {formatCurrency(totalSpent, trip.baseCurrency)} /{' '}
@@ -278,7 +287,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <Button
                   variant="secondary"
                   size="sm"
@@ -387,8 +396,14 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
       </div>
 
       {/* Workspace Navigation Tabs */}
-      <div className="flex items-center justify-between gap-3 flex-wrap border-b border-[#E2E8F0] pb-3">
-        <div className="flex items-center gap-2 overflow-x-auto max-w-full">
+      <div
+        data-testid="workspace-nav-bar"
+        className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 border-b border-[#E2E8F0] pb-3 min-w-0 max-w-full"
+      >
+        <div
+          data-testid="workspace-tab-list"
+          className="flex items-center gap-2 flex-wrap min-w-0 w-full xl:w-auto max-w-full"
+        >
           {(
             [
               {
@@ -418,16 +433,16 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-3 py-2 sm:px-3.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors max-w-full whitespace-normal sm:whitespace-nowrap text-left cursor-pointer ${
                   active
                     ? 'bg-[#0F172A] text-white'
                     : 'bg-white border border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
                 }`}
               >
-                <Icon className="h-4 w-4" />
-                {t.label}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{t.label}</span>
                 <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] shrink-0 ${
                     active
                       ? 'bg-white/20 text-white'
                       : 'bg-[#F1F5F9] text-[#475569]'
@@ -442,7 +457,10 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
 
         {/* Itinerary actions & Mobile Map/List Toggle */}
         {tab === 'itinerary' && (
-          <div className="flex items-center gap-2 flex-wrap">
+          <div
+            data-testid="workspace-itinerary-actions"
+            className="flex items-center gap-2 flex-wrap min-w-0 w-full xl:w-auto justify-between sm:justify-start"
+          >
             <Button
               type="button"
               size="sm"
@@ -499,9 +517,9 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
 
       {/* Tab Content */}
       {tab === 'itinerary' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
           <div
-            className={`lg:col-span-7 ${
+            className={`lg:col-span-7 min-w-0 ${
               mobileViewMode === 'map' ? 'hidden lg:block' : 'block'
             }`}
           >
@@ -525,7 +543,7 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
           </div>
 
           <div
-            className={`lg:col-span-5 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:pr-1 space-y-4 ${
+            className={`lg:col-span-5 min-w-0 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:pr-1 space-y-4 ${
               mobileViewMode === 'timeline' ? 'hidden lg:block' : 'block'
             }`}
           >
@@ -656,12 +674,12 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
       )}
 
       {tab === 'expenses' && (
-        <div className="space-y-8">
+        <div className="space-y-8 min-w-0">
           <BalancesAndSettlements trip={trip} />
 
           {/* Trip Expenses List */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="space-y-3 min-w-0">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <h3 className="text-base font-bold text-[#0F172A]">
                 Trip Expense Ledger ({tripExpenses.length})
               </h3>
@@ -684,8 +702,8 @@ export const TripWorkspacePage: React.FC<{ trip?: Trip }> = ({
                 onAction={() => openQuickExpense({ tripId: trip.id })}
               />
             ) : (
-              <Card className="overflow-hidden">
-                <div className="overflow-x-auto">
+              <Card className="overflow-hidden min-w-0 max-w-full">
+                <div className="overflow-x-auto max-w-full">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">

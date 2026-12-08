@@ -581,4 +581,105 @@ describe('UI form validation, duplicate submission guards & mobile navigation', 
       expect(screen.getByText('Template saved')).toBeInTheDocument();
     });
   });
+
+  it('renders Trip Workspace tabs, action buttons, day filters, and panels inside bounded wrapping containers without overflow', () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={['/trips/trip-amalfi']}>
+        <AppProvider>
+          <AppRoutes />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Amalfi Coast & Rome' })
+    ).toBeInTheDocument();
+
+    const shellRoot = container.firstElementChild as HTMLElement;
+    expect(shellRoot.className).toContain('overflow-x-clip');
+    expect(shellRoot.className).toContain('max-w-full');
+
+    const mainEl = screen.getByRole('main');
+    expect(mainEl.className).toContain('min-w-0');
+    expect(mainEl.className).toContain('w-full');
+
+    const navBar = screen.getByTestId('workspace-nav-bar');
+    const tabList = screen.getByTestId('workspace-tab-list');
+    const itineraryActions = screen.getByTestId('workspace-itinerary-actions');
+    const dayFilterList = screen.getByTestId('day-filter-list');
+
+    expect(navBar.className).toContain('min-w-0');
+    expect(navBar.className).toContain('max-w-full');
+
+    // Tabs and day pills wrap cleanly inside bounded containers instead of overflowing offscreen
+    expect(tabList.className).toContain('flex-wrap');
+    expect(tabList.className).toContain('min-w-0');
+    expect(tabList.className).toContain('max-w-full');
+    expect(tabList.className).not.toContain('overflow-x-auto');
+
+    expect(itineraryActions.className).toContain('flex-wrap');
+    expect(itineraryActions.className).toContain('min-w-0');
+
+    expect(dayFilterList.className).toContain('flex-wrap');
+    expect(dayFilterList.className).toContain('min-w-0');
+    expect(dayFilterList.className).not.toContain('overflow-x-auto');
+
+    const itineraryTab = within(tabList).getByRole('button', {
+      name: /Itinerary & Route Map/i,
+    });
+    const expensesTab = within(tabList).getByRole('button', {
+      name: /Expenses & Settlement/i,
+    });
+    const logisticsTab = within(tabList).getByRole('button', {
+      name: /Arrival, Bookings & Checklist/i,
+    });
+    expect(itineraryTab.className).toContain('max-w-full');
+    expect(expensesTab.className).toContain('max-w-full');
+    expect(logisticsTab.className).toContain('max-w-full');
+
+    // Overview and itinerary action controls remain accessible
+    expect(
+      screen.getByRole('button', { name: /Invite Members/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Save as Template/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Edit trip details/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Archive trip/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Delete trip/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Add Trip Expense/i })
+    ).toBeInTheDocument();
+    expect(
+      within(itineraryActions).getByRole('button', { name: /Add Stop on Map/i })
+    ).toBeInTheDocument();
+
+    // Expenses & Settlement tab keeps ledger table bounded inside Card
+    fireEvent.click(expensesTab);
+    expect(screen.getByText(/Individual Member Balances/i)).toBeInTheDocument();
+    const ledgerTable = screen.getByRole('table');
+    expect(ledgerTable.parentElement?.className).toContain('overflow-x-auto');
+    expect(ledgerTable.parentElement?.className).toContain('max-w-full');
+
+    // Logistics tab remains usable with wrapping card actions
+    fireEvent.click(logisticsTab);
+    expect(
+      screen.getByText(/Arrival, Departure & Reservations/i)
+    ).toBeInTheDocument();
+    expect(
+      within(mainEl).getByRole('button', { name: /Add Booking/i })
+    ).toBeInTheDocument();
+
+    // Switching back restores Itinerary actions
+    fireEvent.click(itineraryTab);
+    expect(
+      screen.getByTestId('workspace-itinerary-actions')
+    ).toBeInTheDocument();
+  });
 });
